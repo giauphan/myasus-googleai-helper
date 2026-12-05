@@ -978,34 +978,31 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
       $bdayOk = Select-WebBirthday $w '1995' '6' '15'
       $agOk = Ensure-WebAgreements $w
       $submitBtn = Find-WebElement $w '' '^加入帳號$|Create account|Sign up' $null $false
-$clicked = $false
-
-if ($submitBtn) {
-    Scroll-WebIntoView $submitBtn
-    Start-Sleep -Milliseconds 200
-
-    # Only click if required fields succeeded
-    if ($mOk -and $p1Ok -and $p2Ok) {
-        try {
+      $clicked = $false
+      if ($submitBtn) {
+        Scroll-WebIntoView $submitBtn
+        Start-Sleep -Milliseconds 200
+        # Only click if required fields succeeded
+        if ($mOk -and $p1Ok -and $p2Ok) {
+          try {
             $invoke = $submitBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
             $invoke.Invoke()
             $clicked = $true
-        } catch {
+          } catch {
             # Fallback if your script defines a custom Click-WebElement helper
             if (Get-Command Click-WebElement -ErrorAction SilentlyContinue) {
-                Click-WebElement $submitBtn
-                $clicked = $true
+              Click-WebElement $submitBtn
+              $clicked = $true
             }
+          }
         }
-    }
-}
-
-$winName = ''
-try { $winName = $w.Current.Name } catch {}
-$detail = ('win={0} mail={1} pw1={2} pw2={3} bday={4} agree={5} btn={6} clicked={7}' -f $winName, $mOk, $p1Ok, $p2Ok, $bdayOk, $agOk, [bool]$submitBtn, $clicked)
-Log ('UI_DETAIL=' + $detail)
-Log ('prepare_register: ' + $detail)
-return ($mOk -and $p1Ok -and $p2Ok -and $clicked)
+      }
+      $winName = ''
+      try { $winName = $w.Current.Name } catch {}
+      $detail = ('win={0} mail={1} pw1={2} pw2={3} bday={4} agree={5} btn={6} clicked={7}' -f $winName, $mOk, $p1Ok, $p2Ok, $bdayOk, $agOk, [bool]$submitBtn, $clicked)
+      Log ('UI_DETAIL=' + $detail)
+      Log ('prepare_register: ' + $detail)
+      return ($mOk -and $p1Ok -and $p2Ok -and $clicked)
     }
     Start-Sleep -Milliseconds 400
   }
