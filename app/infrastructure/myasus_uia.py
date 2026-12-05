@@ -506,8 +506,25 @@ function Get-CurrentAccountEmail($w) {
   return ''
 }
 
+function Dismiss-RememberAsusIdPopup($w) {
+  if (-not $w) { return $w }
+  $allNames = (All-VisibleNames) -join ' | '
+  if ($allNames -match '在此裝置記住我的\s*ASUS\s*ID|Remember my ASUS ID|記住我的\s*ASUS\s*ID') {
+    $okBtn = By-VisibleId $w 'OKBtn'
+    if (-not $okBtn) { $okBtn = By-Name $w '^確定$|^OK$|^Confirm$|^Yes$' }
+    if ($okBtn) {
+      Log 'dismiss_remember_id: clicking 確定 on Remember ASUS ID popup'
+      Hit $okBtn
+      Start-Sleep -Milliseconds 1400
+      $w = Get-Win
+    }
+  }
+  return $w
+}
+
 function Ensure-UserCenter($w) {
   if (-not $w) { return $null }
+  $w = Dismiss-RememberAsusIdPopup $w
   $acct0 = By-VisibleId $w 'CenterAccountText'
   if ($acct0) { return $w }
   $back = By-Name $w '^Back$|^返回$'

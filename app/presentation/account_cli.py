@@ -50,6 +50,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--wait-otp", action="store_true", help="Cho va lay ma OTP ASUS tu Gmail IMAP")
     ap.add_argument("--to", default="", help="Loc OTP gui den dia chi email cu the (alias)")
     ap.add_argument("--create-account", action="store_true", help="Tao tai khoan ASUS moi (ho tro OTP + dung cho reCAPTCHA)")
+    ap.add_argument("--count", type=int, default=1, help="So tai khoan ASUS can tao lien tiep khi dung --create-account (mac dinh 1)")
     ap.add_argument("--add", default="", help="Them thu cong mot tai khoan ASUS co san vao pool (email)")
     ap.add_argument("--password", default="", help="Mat khau cho --add hoac --create-account")
     a = ap.parse_args(argv)
@@ -90,14 +91,34 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     if a.create_account:
         base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
         ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
-        return create_account_interactive(
-            cfg=cfg,
-            otp_client=otp_client,
-            account_store=pool,
-            clipboard=clipboard,
-            prompter=ConsolePrompter(),
-            ui=ui,
-            max_devices=a.max_devices,
-            custom_password=a.password,
-        )
+        total = max(1, int(a.count or 1))
+        prompter = ConsolePrompter()
+        created = 0
+        for idx in range(total):
+            if total > 1:
+                prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
+            rc = create_account_interactive(
+                cfg=cfg,
+                otp_client=otp_client,
+                account_store=pool,
+                clipboard=clipboard,
+                prompter=prompter,
+                ui=ui,
+                max_devices=a.max_devices,
+                custom_password=a.password,
+            )
+            if rc != 0:
+                if total > 1:
+                    prompter.print_line("[STOP] Dung sau %d/%d tai khoan." % (created, total))
+                return rc
+            created += 1
+            if idx + 1 < total:
+                pool.load()
+                if ui.is_running():
+                    prompter.print_line("[MyASUS] Dong popup 'Remember ASUS ID' (neu co) & dang xuat de tao tai khoan tiep...")
+                    ui.logout_current_account()
+                    time.sleep(1.0)
+        if total > 1:
+            prompter.print_line("\n[DONE] Da tao thanh cong %d/%d tai khoan." % (created, total))
+        return 0
     return 0
