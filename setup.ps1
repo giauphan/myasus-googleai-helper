@@ -267,9 +267,14 @@ if ($CleanCache -and -not $CheckOnly) {
     }
 }
 
+$appPyTargets = @()
+if (Test-Path (Join-Path $HelperDir 'app')) {
+    $appPyTargets = @(Get-ChildItem (Join-Path $HelperDir 'app') -Filter '*.py' -Recurse | Select-Object -ExpandProperty FullName)
+}
 $pyTargets = @(
     (Join-Path $HelperDir 'device_inject.py'),
     (Join-Path $HelperDir 'state_cache.py'),
+    (Join-Path $HelperDir 'account_manager.py'),
     (Join-Path $HelperDir 'redeem_worker.py'),
     (Join-Path $HelperDir 'myasus_protocol.py'),
     (Join-Path $HelperDir 'asus_googleai_oneclick.py'),
@@ -277,7 +282,7 @@ $pyTargets = @(
     (Join-Path $ParentDir 'quick_redeem.py'),
     (Join-Path $ParentDir 'myasus_daemon.py'),
     (Join-Path $ParentDir 'myasus_dashboard.py')
-) | Where-Object { Test-Path $_ }
+) + $appPyTargets | Where-Object { Test-Path $_ }
 
 $compExit = Invoke-Native { & $targetPy -m py_compile @pyTargets }
 if ($compExit -eq 0) {

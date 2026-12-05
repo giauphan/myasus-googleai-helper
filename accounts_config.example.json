@@ -1,0 +1,12 @@
+{
+  "imap_host": "imap.gmail.com",
+  "imap_port": 993,
+  "gmail_user": "your_main_gmail@gmail.com",
+  "gmail_app_password": "xxxx xxxx xxxx xxxx",
+  "email_domain": "genrostore.com",
+  "email_prefix": "asus",
+  "default_account_password": "ChangeMe_StrongPass!2026",
+  "max_devices_per_account": 2,
+  "otp_timeout_sec": 120,
+  "otp_poll_interval_sec": 3.0
+}

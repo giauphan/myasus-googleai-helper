@@ -26,3 +26,7 @@ inject_cache.json
 asus-gemini/
 *.csv
 .venv/
+accounts_config.json
+accounts_config*copy*.json
+accounts.json
+*.html
