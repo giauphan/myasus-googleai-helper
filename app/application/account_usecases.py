@@ -14,11 +14,10 @@ from app.application.ports import (
 )
 from app.domain.models import DEFAULT_MAX_DEVICES, OtpConfig
 from app.domain.policies import (
-    build_account_email,
+    build_timestamped_account_email,
     can_account_accept_device,
     count_account_devices,
     generate_password,
-    next_email_index,
     normalize_email,
 )
 
@@ -38,25 +37,23 @@ def create_account_interactive(
     """Guide user through ASUS SSO sign-up (pausing for visible reCAPTCHA) and fetch IMAP OTP."""
     email_domain = (cfg.email_domain or "").strip().lower()
     prefix = (cfg.email_prefix or "asus").strip()
-    email_addr = normalize_email(custom_email)
-    if not email_addr:
-        idx = next_email_index(
-            account_store.accounts,
-            base_email=cfg.gmail_user,
-            email_domain=email_domain,
-            prefix=prefix,
-        )
-        email_addr = build_account_email(
-            base_email=cfg.gmail_user,
-            email_domain=email_domain,
-            prefix=prefix,
-            index=idx,
-        )
+    fixed_email = normalize_email(custom_email)
 
     password = (custom_password or cfg.default_account_password or "").strip()
     if not password or password == "ChangeMe_StrongPass!2026":
         password = generate_password()
 
+    def _pick_next_email() -> str:
+        if fixed_email:
+            return fixed_email
+        return build_timestamped_account_email(
+            account_store.accounts,
+            base_email=cfg.gmail_user,
+            email_domain=email_domain,
+            prefix=prefix,
+        )
+
+    email_addr = _pick_next_email()
     prompter.print_line("\n=== Assisted ASUS Account Registration (max %d devices) ===" % max_devices)
     prompter.print_line("Email   : %s" % email_addr)
     prompter.print_line("Password: %s" % password)
@@ -71,7 +68,26 @@ def create_account_interactive(
         if ui_active and normalize_email(ui.probe_current_account()):
             prompter.print_line("[MyASUS] Dang dang xuat tai khoan hien tai de mo form dang ky...")
             ui.logout_current_account()
-        ui_prepared, ui_detail = ui.prepare_register_form(email_addr, password)
+        max_email_tries = 1 if fixed_email else 20
+        for _try in range(max_email_tries):
+            ui_prepared, ui_detail = ui.prepare_register_form(email_addr, password)
+            if ui_prepared or ui_detail != "EMAIL_EXISTS":
+                break
+            prompter.print_line("[MyASUS] Email '%s' da duoc dang ky ASUS/ROG truoc do -> danh dau 'existing' va thu email ke tiep..." % email_addr)
+            account_store.add_or_update(
+                email_addr,
+                max_devices=max_devices,
+                status="existing",
+                note="already registered as ASUS/ROG account",
+            )
+            if fixed_email:
+                return 1
+            email_addr = _pick_next_email()
+            prompter.print_line("Email moi: %s" % email_addr)
+            clipboard.copy(email_addr)
+        if ui_detail == "EMAIL_EXISTS":
+            prompter.print_line("[ERR] Khong tim duoc email chua dang ky sau %d lan thu." % max_email_tries)
+            return 1
 
     if ui_prepared:
         prompter.print_line("\n[MyASUS] Da tu dien form dang ky (%s)." % (ui_detail or "OK"))

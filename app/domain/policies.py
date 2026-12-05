@@ -230,6 +230,40 @@ def build_account_email(base_email: str = "", email_domain: str = "", prefix: st
     return "%s+%s@%s" % (local_root, tag, domain.lower())
 
 
+def build_timestamped_account_email(
+    accounts_map: dict = None,
+    *,
+    base_email: str = "",
+    email_domain: str = "",
+    prefix: str = "asus",
+    now: float = None,
+) -> str:
+    """Build a unique timestamped email (e.g. asus261206004653@genrostore.com) to avoid duplicates across machines."""
+    clean_prefix = re.sub(r"[^a-z0-9]", "", (prefix or "asus").strip().lower()) or "asus"
+    ts = time.time() if now is None else float(now)
+    stamp = time.strftime("%y%m%d%H%M%S", time.localtime(ts))
+    existing = {normalize_email(k) for k in (accounts_map or {})}
+    dom = (email_domain or "").strip().lstrip("@").lower()
+    if dom:
+        cand = "%s%s@%s" % (clean_prefix, stamp, dom)
+        suffix = 1
+        while cand in existing:
+            cand = "%s%s%02d@%s" % (clean_prefix, stamp, suffix, dom)
+            suffix += 1
+        return cand
+    local, _, domain = (base_email or "").strip().partition("@")
+    if not local or not domain:
+        raise ValueError("Invalid base Gmail address or email_domain: %r / %r" % (base_email, email_domain))
+    local_root = local.split("+", 1)[0].lower()
+    dom_low = domain.lower()
+    cand = "%s+%s%s@%s" % (local_root, clean_prefix, stamp, dom_low)
+    suffix = 1
+    while cand in existing:
+        cand = "%s+%s%s%02d@%s" % (local_root, clean_prefix, stamp, suffix, dom_low)
+        suffix += 1
+    return cand
+
+
 def next_email_index(accounts_map: dict, base_email: str = "", email_domain: str = "", prefix: str = "asus") -> int:
     clean_prefix = re.sub(r"[^a-z0-9._-]", "", (prefix or "asus").strip().lower()) or "asus"
     dom = (email_domain or "").strip().lstrip("@").lower()

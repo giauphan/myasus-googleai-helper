@@ -971,27 +971,37 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
   $w = Find-ActiveSsoWindow 'txtPassword2'
   if (-not $w) {
     $w = Open-SsoLoginScreen (Get-Win)
-    $pw2 = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
-    if (-not $pw2) {
-      $signUp = Find-WebElement $w '' '立即註冊|Sign up|Create.*account|Register' $null $false
-      if ($signUp) {
-        Log 'prepare_register: clicking 立即註冊'
-        Click-WebElement $w $signUp | Out-Null
-        Start-Sleep -Milliseconds 1600
-      }
-    }
   }
-  for ($k = 0; $k -lt 18; $k++) {
+  $lastSignUpClick = [DateTime]::MinValue
+  for ($k = 0; $k -lt 30; $k++) {
     $aw = Find-ActiveSsoWindow 'txtPassword2'
     if ($aw) { $w = $aw }
+    else {
+      $awLogin = Find-ActiveSsoWindow 'txtMail'
+      if ($awLogin) { $w = $awLogin }
+      elseif (-not $w) { $w = Get-Win }
+    }
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pw1Box = Find-SsoField $w 'txtPassword1' '^密碼$|Password'
     $pw2Box = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
     if ($mailBox -and $pw1Box -and $pw2Box) {
       $mOk = Set-WebEditText $w $mailBox $emailAddr $false
       $p1Ok = Set-WebEditText $w $pw1Box $pw $true
+      Start-Sleep -Milliseconds 600
+      $pageTxt1 = (Names $w) -join ' | '
+      if ($pageTxt1 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists') {
+        Log 'UI_DETAIL=EMAIL_EXISTS'
+        Log ('prepare_register: email already registered -> ' + $emailAddr)
+        return $false
+      }
       $p2Ok = Set-WebEditText $w $pw2Box $pw $true
-      try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 120 } catch {}
+      try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 350 } catch {}
+      $pageTxt2 = (Names $w) -join ' | '
+      if ($pageTxt2 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists') {
+        Log 'UI_DETAIL=EMAIL_EXISTS'
+        Log ('prepare_register: email already registered -> ' + $emailAddr)
+        return $false
+      }
       $bdayOk = Select-WebBirthday $w '1995' '6' '15'
       $agOk = Ensure-WebAgreements $w
       $submitBtn = Find-WebElement $w '' '^加入帳號$' $null $false
@@ -1020,6 +1030,17 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
       Log ('UI_DETAIL=' + $detail)
       Log ('prepare_register: ' + $detail)
       return ($mOk -and $p1Ok -and $p2Ok -and $clicked)
+    }
+    if ((-not $pw2Box) -and (((Get-Date) - $lastSignUpClick).TotalSeconds -ge 2.5)) {
+      $signUp = Find-WebElement $w '' '^立即註冊$|^Sign up$|^Create.*account$|^Register$' $null $false
+      if (-not $signUp) { $signUp = Find-WebElement $w '' '立即註冊' $null $false }
+      if ($signUp) {
+        Log 'prepare_register: clicking 立即註冊'
+        Click-WebElement $w $signUp | Out-Null
+        $lastSignUpClick = Get-Date
+        Start-Sleep -Milliseconds 1200
+        continue
+      }
     }
     Start-Sleep -Milliseconds 400
   }
