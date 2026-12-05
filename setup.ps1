@@ -1,0 +1,301 @@
+<#
+.SYNOPSIS
+    Portable environment setup & verification script for redeem-console + myasus-googleai-helper.
+.DESCRIPTION
+    Run when moving the project to a new Windows laptop:
+      powershell -ExecutionPolicy Bypass -File .\setup.ps1
+      .\setup.bat
+    Optional switches:
+      -CreateVenv     Create/use local .venv instead of system Python
+      -CleanCache     Remove stale PID/memory-cache files copied from old machine
+      -CheckOnly      Verify environment without installing/modifying anything
+      -InstallPython  Auto-install Python 3.11 via winget if Python is missing
+#>
+param(
+    [switch]$CreateVenv,
+    [switch]$CleanCache,
+    [switch]$CheckOnly,
+    [switch]$InstallPython
+)
+
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
+
+$HelperDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$ParentDir = Split-Path -Parent $HelperDir
+$ReqFile = @(
+    (Join-Path $HelperDir 'requirements.txt'),
+    (Join-Path $ParentDir 'requirements.txt')
+) | Where-Object { Test-Path $_ } | Select-Object -First 1
+$VenvDir = Join-Path $HelperDir '.venv'
+
+function Step([string]$msg) { Write-Host "`n[STEP] $msg" -ForegroundColor Cyan }
+function Ok([string]$msg)   { Write-Host "  [OK]   $msg" -ForegroundColor Green }
+function Warn([string]$msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow }
+function Fail([string]$msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red }
+function Invoke-Native([scriptblock]$Cmd) {
+    # PowerShell 5.1 turns native stderr warnings (e.g. pip upgrade notices) into terminating errors under Stop.
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Cmd
+        return $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+Write-Host "=== MyASUS Helper / Redeem Console Setup ===" -ForegroundColor White
+Write-Host "Helper dir: $HelperDir"
+
+# 1. Admin & OS check
+Step "1/6 Checking Windows privileges & architecture"
+if ([Environment]::Is64BitOperatingSystem) {
+    Ok "64-bit Windows detected"
+} else {
+    Warn "32-bit OS detected; device_inject.py expects x64 MyASUS"
+}
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+$isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($isAdmin) {
+    Ok "Running as Administrator (required for device_inject.py)"
+} else {
+    Warn "Not running as Administrator. Setup can run, but run PowerShell as Admin when using device_inject.py / redeem_worker.py."
+}
+
+# 2. Find or install Python
+Step "2/6 Checking Python (3.10+ 64-bit recommended)"
+function Find-PythonExe {
+    $cmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($cmd -and $cmd.Source -notmatch 'WindowsApps\\python\.exe$') {
+        return $cmd.Source
+    }
+    $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
+    if ($pyLauncher) {
+        try {
+            $exe = & py -3 -c "import sys; print(sys.executable)" 2>$null
+            if ($exe -and (Test-Path $exe)) { return $exe.Trim() }
+        } catch {}
+    }
+    $candidates = @(
+        "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
+        "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe",
+        "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe",
+        "$env:ProgramFiles\Python312\python.exe",
+        "$env:ProgramFiles\Python311\python.exe",
+        "$env:ProgramFiles\Python310\python.exe"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $null
+}
+
+$pyExe = Find-PythonExe
+if (-not $pyExe -and $InstallPython -and -not $CheckOnly) {
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if (-not $winget) {
+        Fail "Python not found and winget is unavailable. Install Python 3.11 (x64) from https://www.python.org/downloads/ and check 'Add python.exe to PATH'."
+        exit 1
+    }
+    Write-Host "  Installing Python 3.11 via winget..."
+    $wExit = Invoke-Native { & winget install -e --id Python.Python.3.11 --accept-package-agreements --accept-source-agreements }
+    if ($wExit -ne 0) {
+        Fail "winget Python install failed with exit code $wExit"
+        exit 1
+    }
+    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+    $pyExe = Find-PythonExe
+}
+
+if (-not $pyExe) {
+    Fail "Python 3.10+ not found. Re-run with -InstallPython (or install Python 3.11 x64 and check 'Add to PATH')."
+    exit 1
+}
+
+$pyInfo = & $pyExe -c "import platform, sys; print(f'{sys.version.split()[0]}|{platform.architecture()[0]}')"
+$pyVer, $pyArch = $pyInfo.Split('|')
+Ok "Python $pyVer ($pyArch) -> $pyExe"
+if ($pyArch -ne '64bit') {
+    Warn "Python is $pyArch; 64-bit Python is required to read/write x64 AsusMyASUS.exe pointers."
+}
+
+# 3. Virtualenv + pip dependencies
+Step "3/6 Checking Python packages (requests, cryptography)"
+$targetPy = $pyExe
+if ($CreateVenv) {
+    if (-not (Test-Path (Join-Path $VenvDir 'Scripts\python.exe'))) {
+        if ($CheckOnly) {
+            Warn ".venv not created yet ($VenvDir)"
+        } else {
+            Write-Host "  Creating .venv at $VenvDir ..."
+            $venvExit = Invoke-Native { & $pyExe -m venv $VenvDir }
+            if ($venvExit -ne 0) {
+                Fail "Failed to create virtualenv (exit code $venvExit)"
+                exit 1
+            }
+        }
+    }
+    if (Test-Path (Join-Path $VenvDir 'Scripts\python.exe')) {
+        $targetPy = Join-Path $VenvDir 'Scripts\python.exe'
+        Ok "Using virtualenv: $targetPy"
+    }
+}
+
+$pkgOk = (Invoke-Native { & $targetPy -c "import requests, cryptography" 2>$null }) -eq 0
+
+if ($pkgOk) {
+    $vers = (& $targetPy -c "import requests, cryptography; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}')").Trim()
+    Ok "Packages already installed ($vers)"
+} elseif ($CheckOnly) {
+    Fail "Missing Python packages (requests, cryptography). Run setup without -CheckOnly to install."
+    exit 1
+} else {
+    Write-Host "  Installing Python packages..."
+    $pipUp = Invoke-Native { & $targetPy -m pip install --upgrade pip }
+    if ($pipUp -ne 0) {
+        Warn "pip self-upgrade exited with $pipUp; continuing with requirement install..."
+    }
+    if ($ReqFile) {
+        $pipExit = Invoke-Native { & $targetPy -m pip install -r $ReqFile }
+    } else {
+        $pipExit = Invoke-Native { & $targetPy -m pip install "requests>=2.31" "cryptography>=41" }
+    }
+    if ($pipExit -ne 0) {
+        Fail "pip install failed with exit code $pipExit"
+        exit 1
+    }
+    $vers = (& $targetPy -c "import requests, cryptography; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}')").Trim()
+    Ok "Installed ($vers)"
+}
+
+# 4. PowerShell UIAutomation assemblies
+Step "4/6 Checking Windows PowerShell UIAutomation assemblies"
+try {
+    Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
+    Add-Type -AssemblyName UIAutomationTypes -ErrorAction Stop
+    Ok "UIAutomationClient & UIAutomationTypes loaded"
+} catch {
+    Fail "Failed to load UIAutomation assemblies: $($_.Exception.Message)"
+    exit 1
+}
+
+# 5. MyASUS Store App + Local Config Files
+Step "5/6 Checking Microsoft Store MyASUS & project config files"
+$pkg = Get-AppxPackage -Name 'B9ECED6F.ASUSPCAssistant' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($pkg) {
+    Ok "MyASUS installed: v$($pkg.Version) ($($pkg.InstallLocation))"
+    $crmCfg = @(
+        (Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalState\crm_config.json"),
+        (Join-Path $env:LOCALAPPDATA "Packages\$($pkg.PackageFamilyName)\LocalState\Config\crm_config.json")
+    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    if ($crmCfg) {
+        try {
+            $cfgObj = Get-Content $crmCfg -Raw | ConvertFrom-Json
+            if ($cfgObj.region -eq 'HK') {
+                Ok "MyASUS crm_config.json region is HK"
+            } else {
+                Warn "MyASUS crm_config.json region is '$($cfgObj.region)' (needs HK + Traditional Chinese HK in Settings; run asus_googleai_oneclick.py --no-inject if needed)"
+            }
+        } catch {
+            Warn "Could not parse $crmCfg"
+        }
+    } else {
+        Warn "MyASUS LocalState not initialized yet — launch MyASUS once and sign into your ASUS account."
+    }
+} else {
+    Warn "Microsoft Store MyASUS (B9ECED6F.ASUSPCAssistant) is NOT installed. Install it from Microsoft Store and sign in once."
+}
+
+$devicesLocal = Join-Path $HelperDir 'devices.txt'
+$devicesParent = Join-Path $ParentDir 'devices.txt'
+$devicesExample = Join-Path $ParentDir 'devices.example.txt'
+if (Test-Path $devicesLocal) {
+    Ok "devices.txt found ($devicesLocal)"
+} elseif (Test-Path $devicesParent) {
+    Ok "devices.txt found in parent repo ($devicesParent)"
+} elseif (-not $CheckOnly -and (Test-Path $devicesExample)) {
+    Copy-Item $devicesExample $devicesLocal
+    Warn "Created devices.txt in $HelperDir from devices.example.txt — fill in your SN,MODEL,CN lines"
+} else {
+    Warn "devices.txt missing (create $devicesLocal with SN,MODEL,CN lines)"
+}
+
+$kvLocal = Join-Path $HelperDir 'kv_extract.json'
+$kvParent = Join-Path $ParentDir 'kv_extract.json'
+if ((Test-Path $kvLocal) -or (Test-Path $kvParent)) {
+    $foundKv = if (Test-Path $kvLocal) { $kvLocal } else { $kvParent }
+    Ok "Found optional probe config: $foundKv"
+} else {
+    Warn "Optional probe config kv_extract.json missing (UI worker still works without it; see kv_extract.example.json if needed)"
+}
+
+$scanPy = Join-Path $ParentDir 'daily_device_scan.py'
+$eligPath = Join-Path $ParentDir 'eligible_models.json'
+if (Test-Path $scanPy) {
+    if (Test-Path $eligPath) {
+        Ok "eligible_models.json present ($eligPath)"
+    } elseif (-not $CheckOnly) {
+        Write-Host "  Fetching eligible_models.json from ASUS CDN..."
+        $eligExit = Invoke-Native { & $targetPy -c "import sys; sys.path.insert(0, r'$ParentDir'); import daily_device_scan as s; m=s.load_eligible_models(refresh=True); print('Models:', len(m))" }
+        if ($eligExit -eq 0 -and (Test-Path $eligPath)) { Ok "Downloaded eligible_models.json" } else { Warn "Could not download eligible_models.json (check network)" }
+    } else {
+        Warn "eligible_models.json missing"
+    }
+}
+
+# 6. Stale runtime cleanup & syntax check
+Step "6/6 Checking stale machine-specific runtime files & script compilation"
+$staleFiles = @(
+    (Join-Path $HelperDir 'inject_cache.json'),
+    (Join-Path $HelperDir 'redeem.stop'),
+    (Join-Path $ParentDir 'daemon.pid'),
+    (Join-Path $ParentDir 'daemon.stop')
+)
+if ($CleanCache -and -not $CheckOnly) {
+    foreach ($sf in $staleFiles) {
+        if (Test-Path $sf) {
+            Remove-Item -LiteralPath $sf -Force -ErrorAction SilentlyContinue
+            Ok "Removed stale runtime file: $sf"
+        }
+    }
+} else {
+    foreach ($sf in $staleFiles) {
+        if (Test-Path $sf) {
+            Warn "Found machine-specific runtime file ($sf). Run setup with -CleanCache when moving to a new laptop."
+        }
+    }
+}
+
+$pyTargets = @(
+    (Join-Path $HelperDir 'device_inject.py'),
+    (Join-Path $HelperDir 'state_cache.py'),
+    (Join-Path $HelperDir 'redeem_worker.py'),
+    (Join-Path $HelperDir 'myasus_protocol.py'),
+    (Join-Path $HelperDir 'asus_googleai_oneclick.py'),
+    (Join-Path $ParentDir 'daily_device_scan.py'),
+    (Join-Path $ParentDir 'quick_redeem.py'),
+    (Join-Path $ParentDir 'myasus_daemon.py'),
+    (Join-Path $ParentDir 'myasus_dashboard.py')
+) | Where-Object { Test-Path $_ }
+
+$compExit = Invoke-Native { & $targetPy -m py_compile @pyTargets }
+if ($compExit -eq 0) {
+    Ok "Core scripts ($($pyTargets.Count) files) compiled cleanly"
+} else {
+    Fail "py_compile failed (exit code $compExit)"
+    exit 1
+}
+
+Write-Host "`n=== Setup complete ===" -ForegroundColor Green
+Write-Host "Next commands (run in Administrator PowerShell inside '$HelperDir'):" -ForegroundColor White
+if ($CreateVenv -and (Test-Path (Join-Path $VenvDir 'Scripts\python.exe'))) {
+    $pyCmd = "`"$targetPy`""
+} else {
+    $pyCmd = "python"
+}
+$inputArg = if (Test-Path $devicesLocal) { ".\devices.txt" } else { "..\devices.txt" }
+Write-Host "  cd `"$HelperDir`""
+Write-Host "  $pyCmd .\redeem_worker.py --status"
+Write-Host "  $pyCmd .\redeem_worker.py --input $inputArg"
+exit 0
