@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -628,30 +629,41 @@ function Reload-CouponsPage([string]$sub, [int]$waitSec) {
   return @{ btn = $null; reason = $lastReason; card = '' }
 }
 
-function Extract-Link($w, [string]$prevClip = '') {
+function Extract-OfferUrlFromText([string]$txt) {
+  if (-not $txt) { return $null }
+  if ($txt -match 'https?://one\.google\.com/(?:u/\d+/)?offer/[^\s"<>]+') {
+    return $Matches[0]
+  }
+  try {
+    $dec = [System.Uri]::UnescapeDataString($txt)
+    if ($dec -match 'https?://one\.google\.com/(?:u/\d+/)?offer/[^\s"<>&#]+') {
+      return $Matches[0]
+    }
+  } catch {}
+  return $null
+}
+
+function Extract-Link($w, [string]$prevClip = '', [int]$polls = 10) {
   # Try Copy button on success dialog if present
   $copyBtn = By-Name $w 'Copy|複製|复制'
   if ($copyBtn) { Hit $copyBtn; Start-Sleep -Milliseconds 300 }
 
-  for ($k = 0; $k -lt 15; $k++) {
+  for ($k = 0; $k -lt $polls; $k++) {
     $wNow = Get-Win
     if ($wNow) {
       foreach ($n in (Names $wNow)) {
-        if ($n -match 'https?://one\.google\.com/offer/[^\s"<>]+') { return $Matches[0] }
-      }
-      foreach ($n in (Names $wNow)) {
-        if ($n -match 'https?://one\.google\.com/[^\s"<>]+') { return $Matches[0] }
+        $u = Extract-OfferUrlFromText $n
+        if ($u) { return $u }
       }
     }
     try {
       $clip = Get-Clipboard -Raw
-      if ($clip) {
-        $changed = ($clip -ne $prevClip)
-        if ($changed -and ($clip -match 'https?://one\.google\.com/offer/[^\s"<>]+')) { return $Matches[0] }
-        if ($changed -and ($clip -match 'https?://[^\s"<>]+')) { return $Matches[0] }
+      if ($clip -and ((-not $prevClip) -or ($clip -ne $prevClip))) {
+        $u2 = Extract-OfferUrlFromText $clip
+        if ($u2) { return $u2 }
       }
     } catch {}
-    Start-Sleep -Milliseconds 300
+    if ($k -lt ($polls - 1)) { Start-Sleep -Milliseconds 250 }
   }
   return $null
 }
@@ -728,15 +740,16 @@ while ($infinite -or $attempt -lt $maxAttempts) {
 
   if ($btnName -match '^複製$|^复制$|^Copy$') {
     Log ('attempt {0}: Google AI right pane already redeemed (button="{1}"); copying activation link' -f $attempt, $btnName)
+    Log 'STATE_EVENT=REDEEMED'
     Hit $btn
     Start-Sleep -Milliseconds 400
     $copiedLink = $null
     try {
       $cRaw = Get-Clipboard -Raw
-      if ($cRaw -and ($cRaw -match 'https?://one\.google\.com/offer/[^\s"<>]+')) { $copiedLink = $Matches[0] }
+      $copiedLink = Extract-OfferUrlFromText $cRaw
     } catch {}
-    if (-not $copiedLink) { $copiedLink = Extract-Link (Get-Win) '' }
-    if ($copiedLink -and ($copiedLink -match 'https?://one\.google\.com/')) {
+    if (-not $copiedLink) { $copiedLink = Extract-Link (Get-Win) '' 8 }
+    if ($copiedLink) {
       $success = $true
       Log ('ACTIVATION_LINK=' + $copiedLink)
       $safeName = ($sn -replace '[^A-Za-z0-9_-]', '_')
@@ -746,9 +759,15 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       Log 'RESULT=SUCCESS'
       break
     } else {
-      Log ('attempt {0}: Copy button did not yield a one.google.com link; stopping' -f $attempt)
+      Log ('attempt {0}: Copy button did not yield a one.google.com link; marking redeemed and stopping' -f $attempt)
       break
     }
+  }
+
+  if ($btnName -match '已兌換|已兑换|已領取|已领取|Redeemed|Claimed') {
+    Log ('attempt {0}: offer already claimed on card (button="{1}"); caching redeemed and skipping' -f $attempt, $btnName)
+    Log 'STATE_EVENT=REDEEMED'
+    break
   }
 
   Log ('attempt {0}: clicking Redeem ({1}, name="{2}")' -f $attempt, $found.reason, $btnName)
@@ -794,6 +813,11 @@ while ($infinite -or $attempt -lt $maxAttempts) {
     if ($preErr -match 'cannot find this registered product|not registered|找不到.*產品|找不到.*产品') {
       Log 'STATE_EVENT=OTHER_ACCOUNT'
       Log 'SN is not registered in this ASUS account; skipping further attempts for this device'
+      break
+    }
+    if ($preErr -match '已兌換|已兑换|已領取|已领取|already\s*redeemed|already\s*claimed') {
+      Log 'STATE_EVENT=REDEEMED'
+      Log 'Offer already redeemed/claimed; caching redeemed and skipping this device'
       break
     }
     Start-Sleep -Milliseconds ([int]($interval * 1000))
@@ -871,6 +895,17 @@ while ($infinite -or $attempt -lt $maxAttempts) {
     if ($ok2) {
       $dlgMsg = Dialog-Text $w $ok2
       $bad = @($names | Where-Object { $_ -match $FAIL_PAT })
+      if ($dlgMsg -match $SUCCESS_PAT) {
+        $success = $true
+        $result = 'SUCCESS: ' + $dlgMsg
+        break
+      }
+      if (($bad.Count -eq 0) -and (($names -join ' | ') -match $SUCCESS_PAT)) {
+        $hit2 = @($names | Where-Object { $_ -match $SUCCESS_PAT })
+        $success = $true
+        $result = 'SUCCESS: ' + ($hit2 -join ' | ')
+        break
+      }
       if ($dlgMsg) {
         $result = 'failed: ' + $dlgMsg
       } elseif ($bad.Count -gt 0) {
@@ -897,12 +932,17 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       Log 'Invalid CN detected; stopping attempts for this device'
       break
     }
+    if ($result -match '已兌換|已兑换|已領取|已领取|already\s*redeemed|already\s*claimed') {
+      Log 'STATE_EVENT=REDEEMED'
+      Log 'Offer already redeemed/claimed; caching redeemed and skipping this device'
+      break
+    }
     if ($result -match '^failed:') {
       Log 'STATE_EVENT=TRANSIENT_ERR'
       if (($result -match '伺服器發生問題|伺服器发生问题|experiencing an issue on the backend|Please try again|稍後重試|稍后重试') -and ($transientLeft -gt 0)) {
         $transientLeft--
         $waitMs = [Math]::Max(1000, [int]($transientDelay * 1000))
-        Log ('transient server error; cooling down {0:0.1f}s and retrying ({1} retry left)' -f ($waitMs / 1000.0), $transientLeft)
+        Log ('transient server error; cooling down {0:0.0}s and retrying ({1} retry left)' -f ($waitMs / 1000.0), $transientLeft)
         $attempt--
         Start-Sleep -Milliseconds $waitMs
         continue
@@ -911,23 +951,28 @@ while ($infinite -or $attempt -lt $maxAttempts) {
   }
 
   if ($success) {
-    $link = Extract-Link (Get-Win) $preClip
+    Log 'STATE_EVENT=REDEEMED'
+    $link = Extract-Link (Get-Win) $preClip 2
     $wEnd = Get-Win
     foreach ($closeId in @('RegisterSuccessOkButton', 'RegisterSuccessOkButton2', 'OKBtn')) {
       $okEnd = By-VisibleId $wEnd $closeId
-      if ($okEnd) { Hit $okEnd; Start-Sleep -Milliseconds 300; break }
+      if ($okEnd) { Hit $okEnd; Start-Sleep -Milliseconds 350; break }
     }
     if (-not $link) {
-      # After closing success dialog, card button often becomes Copy / 複製
-      $copyCard = By-VisibleId (Get-Win) 'RedeemItemButton'
-      if ($copyCard) {
-        $cName = ''
-        try { $cName = $copyCard.Current.Name } catch { $cName = '' }
-        if ($cName -match '^複製$|^复制$|^Copy$') {
-          Hit $copyCard
-          Start-Sleep -Milliseconds 400
-          $link = Extract-Link (Get-Win) $preClip
+      # After closing success dialog, card button often refreshes to Copy / 複製
+      for ($cpTry = 0; $cpTry -lt 5; $cpTry++) {
+        $copyCard = By-VisibleId (Get-Win) 'RedeemItemButton'
+        if ($copyCard) {
+          $cName = ''
+          try { $cName = $copyCard.Current.Name } catch { $cName = '' }
+          if ($cName -match '^複製$|^复制$|^Copy$') {
+            Hit $copyCard
+            Start-Sleep -Milliseconds 350
+            $link = Extract-Link (Get-Win) '' 10
+            break
+          }
         }
+        Start-Sleep -Milliseconds 300
       }
     }
     if ($link) {
@@ -1070,45 +1115,131 @@ def start_engine(sn, model, model_override, discover_models=None, timeout=120.0)
     return None, False
 
 
+_OFFER_URL_RE = re.compile(r"https?://one\.google\.com/(?:u/\d+/)?offer/[^\s\"'<>&#]+", re.I)
+
+
+def extract_google_offer_url(raw_url):
+    """Extract canonical https://one.google.com/(u/N/)?offer/... URL from direct or login-redirect URLs."""
+    raw = (raw_url or "").strip()
+    if not raw:
+        return ""
+    m = _OFFER_URL_RE.search(raw)
+    if m:
+        # Preserve full offer URL with query string when it's already direct one.google.com/offer/...
+        if raw.lower().startswith("https://one.google.com/") or raw.lower().startswith("http://one.google.com/"):
+            return raw.split()[0]
+        return m.group(0)
+    try:
+        parsed = urllib.parse.urlparse(raw)
+        qs = urllib.parse.parse_qs(parsed.query)
+        for key in ("continue", "url", "next", "redirect", "target"):
+            for val in qs.get(key, []):
+                nested = extract_google_offer_url(urllib.parse.unquote(val))
+                if nested:
+                    return nested
+        unquoted = urllib.parse.unquote(raw)
+        m2 = _OFFER_URL_RE.search(unquoted)
+        if m2:
+            return m2.group(0)
+    except Exception:
+        pass
+    return ""
+
+
+def _sqlite_mtime(db_path):
+    mt = 0.0
+    for suffix in ("", "-wal", "-shm"):
+        p = db_path + suffix
+        try:
+            if os.path.exists(p):
+                mt = max(mt, os.path.getmtime(p))
+        except OSError:
+            pass
+    return mt
+
+
+def _copy_sqlite_with_wal(src_db, tmp_dir):
+    dst = os.path.join(tmp_dir, os.path.basename(src_db))
+    shutil.copy2(src_db, dst)
+    for suffix in ("-wal", "-shm", "-journal"):
+        if os.path.exists(src_db + suffix):
+            try:
+                shutil.copy2(src_db + suffix, dst + suffix)
+            except OSError:
+                pass
+    return dst
+
+
 def find_recent_browser_offer_link(since_ts):
     """Fallback when MyASUS opens one.google.com/offer/... directly in the default browser."""
-    patterns = [
+    chromium_patterns = [
         os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\User Data\*\History"),
         os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\History"),
         os.path.expandvars(r"%LOCALAPPDATA%\BraveSoftware\Brave-Browser\User Data\*\History"),
         os.path.expandvars(r"%LOCALAPPDATA%\CocCoc\Browser\User Data\*\History"),
+        os.path.expandvars(r"%LOCALAPPDATA%\Vivaldi\User Data\*\History"),
+        os.path.expandvars(r"%APPDATA%\Opera Software\Opera Stable\History"),
+        os.path.expandvars(r"%APPDATA%\Opera Software\Opera GX Stable\History"),
     ]
-    cutoff_chrome = int((since_ts - 10.0 + 11644473600.0) * 1000000.0)
+    firefox_patterns = [
+        os.path.expandvars(r"%APPDATA%\Mozilla\Firefox\Profiles\*\places.sqlite"),
+    ]
+    cutoff_chrome = int((since_ts - 15.0 + 11644473600.0) * 1000000.0)
+    cutoff_unix_us = int((since_ts - 15.0) * 1000000.0)
     best = (0, "")
-    for pat in patterns:
+
+    for pat in chromium_patterns:
         for hist in glob.glob(pat):
-            try:
-                if os.path.getmtime(hist) < since_ts - 60:
-                    continue
-            except OSError:
+            if _sqlite_mtime(hist) < since_ts - 120:
                 continue
-            fd, tmp = tempfile.mkstemp(suffix=".db")
-            os.close(fd)
+            tmp_dir = tempfile.mkdtemp(prefix="hist_")
             try:
-                shutil.copy2(hist, tmp)
-                con = sqlite3.connect(tmp)
-                row = con.execute(
+                db_copy = _copy_sqlite_with_wal(hist, tmp_dir)
+                con = sqlite3.connect(db_copy)
+                rows = con.execute(
                     "SELECT url, last_visit_time FROM urls "
-                    "WHERE url LIKE 'https://one.google.com/offer/%' AND last_visit_time >= ? "
-                    "ORDER BY last_visit_time DESC LIMIT 1",
+                    "WHERE last_visit_time >= ? AND url LIKE '%one.google.com%offer%' "
+                    "ORDER BY last_visit_time DESC LIMIT 10",
                     (cutoff_chrome,),
-                ).fetchone()
+                ).fetchall()
                 con.close()
-                if row and row[1] > best[0]:
-                    best = (row[1], row[0])
+                for raw_u, ts in rows:
+                    offer_u = extract_google_offer_url(raw_u)
+                    if offer_u and ts > best[0]:
+                        best = (ts, offer_u)
+                        break
             except Exception:
                 pass
             finally:
-                if os.path.exists(tmp):
-                    try:
-                        os.remove(tmp)
-                    except Exception:
-                        pass
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    for pat in firefox_patterns:
+        for places in glob.glob(pat):
+            if _sqlite_mtime(places) < since_ts - 120:
+                continue
+            tmp_dir = tempfile.mkdtemp(prefix="ffhist_")
+            try:
+                db_copy = _copy_sqlite_with_wal(places, tmp_dir)
+                con = sqlite3.connect(db_copy)
+                rows = con.execute(
+                    "SELECT url, last_visit_date FROM moz_places "
+                    "WHERE last_visit_date >= ? AND url LIKE '%one.google.com%offer%' "
+                    "ORDER BY last_visit_date DESC LIMIT 10",
+                    (cutoff_unix_us,),
+                ).fetchall()
+                con.close()
+                for raw_u, ts_us in rows:
+                    offer_u = extract_google_offer_url(raw_u)
+                    if offer_u:
+                        ts_chrome = int(ts_us) + 11644473600000000
+                        if ts_chrome > best[0]:
+                            best = (ts_chrome, offer_u)
+                            break
+            except Exception:
+                pass
+            finally:
+                shutil.rmtree(tmp_dir, ignore_errors=True)
+
     return best[1]
 
 
@@ -1160,6 +1291,10 @@ def run_worker(cn, sn, attempts, interval, submit_delay, dry_run,
                 if m_ev:
                     events.append(m_ev.group(1))
                     continue
+                if re.search(r"Google\s*AI\s*Pro", line, re.I):
+                    events.append("SUB_PRO")
+                elif re.search(r"Google\s*AI\s*Plus", line, re.I):
+                    events.append("SUB_PLUS")
                 print(line, flush=True)
                 m_link = re.search(r"ACTIVATION_LINK=(https?://\S+)", line)
                 if m_link:
@@ -1193,8 +1328,11 @@ def run_worker(cn, sn, attempts, interval, submit_delay, dry_run,
             except Exception:
                 pass
     if rc == 0 and not found_link:
-        time.sleep(1.2)
-        found_link = find_recent_browser_offer_link(t_start)
+        for _wait_hist in (1.2, 1.5, 2.0):
+            time.sleep(_wait_hist)
+            found_link = find_recent_browser_offer_link(t_start)
+            if found_link:
+                break
         if found_link:
             log("从浏览器历史捕获激活链接：%s" % found_link)
             safe_sn = re.sub(r"[^A-Za-z0-9_-]", "_", sn or "unknown") or "unknown"
@@ -1203,13 +1341,19 @@ def run_worker(cn, sn, attempts, interval, submit_delay, dry_run,
                     lf.write(found_link)
             except Exception:
                 pass
+        else:
+            log("⚠ 兑换成功但未能从剪贴板或浏览器历史捕获链接，请在浏览器历史 (Ctrl+H) 搜索 one.google.com/offer/")
     return rc, found_link, events
 
 
 def load_eligible_subs(path=ELIGIBLE_MODELS_FILE):
     subs = {}
     if not os.path.exists(path):
-        return subs
+        alt = os.path.join(HERE, "eligible_models.json")
+        if os.path.exists(alt):
+            path = alt
+        else:
+            return subs
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -1480,10 +1624,17 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
                 link = f.read().strip()
         except Exception:
             pass
+    effective_sub = expected_sub
+    if not effective_sub:
+        if "SUB_PRO" in events:
+            effective_sub = "pro"
+        elif "SUB_PLUS" in events:
+            effective_sub = "plus"
+
     if link:
         log("激活链接：%s" % link)
         try:
-            append_link_to_output(output_path, expected_sub, link)
+            append_link_to_output(output_path, effective_sub, link)
         except PermissionError:
             log("写入输出文件失败（文件被占用，请先关闭相关程序）：%s" % output_path)
         except Exception as e:
@@ -1493,7 +1644,7 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
             sn=sn,
             model=sub_key,
             cn=cn,
-            sub=expected_sub,
+            sub=effective_sub,
             events=events,
             link=link,
             wait_hours=wait_hours,
@@ -1607,6 +1758,29 @@ def main():
     try:
         for idx, (sn, dev_model, cn) in enumerate(devices, 1):
             sub_label = eligible_subs.get(dev_model.upper(), "unknown")
+            saved_link_file = os.path.join(HERE, "activation_link_%s.txt" % ((sn or "unknown").replace("/", "_")))
+            if os.path.exists(saved_link_file):
+                try:
+                    with open(saved_link_file, encoding="utf-8", errors="ignore") as lf:
+                        saved_link = extract_google_offer_url(lf.read())
+                except Exception:
+                    saved_link = ""
+                if saved_link:
+                    file_sub = eligible_subs.get(dev_model.upper(), "")
+                    try:
+                        append_link_to_output(a.output, file_sub, saved_link)
+                    except Exception:
+                        pass
+                    if state_cache.get(sn).get("status") != "redeemed":
+                        state_cache.record_outcome(
+                            sn=sn,
+                            model=dev_model,
+                            cn=cn,
+                            sub=file_sub,
+                            events=["REDEEMED"],
+                            link=saved_link,
+                            wait_hours=a.wait_hours,
+                        )
             should_run, skip_why = should_process_device(
                 state_cache, sn, cn,
                 only_wait24=a.only_wait24,

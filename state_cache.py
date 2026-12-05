@@ -82,11 +82,12 @@ class DeviceStateCache:
         elif "REGISTERED_OK" in ev_set:
             rec["registered"] = True
 
-        if link:
+        if link or ("REDEEMED" in ev_set):
             rec["registered"] = True
             rec["status"] = "redeemed"
-            rec["link"] = link
-            rec["redeemed_at"] = now_str
+            if link:
+                rec["link"] = link
+            rec.setdefault("redeemed_at", now_str)
             rec.pop("wait_until_ts", None)
             rec.pop("wait_until", None)
         elif "WAIT_24H" in ev_set:
@@ -191,7 +192,7 @@ def format_state_summary(cache):
             else:
                 extra = " | READY NOW (since %s)" % rec.get("wait_until", "-")
         elif st == "redeemed":
-            extra = " | %s" % rec.get("link", "")
+            extra = " | %s" % (rec.get("link") or "(claimed)")
         elif st == "invalid_cn":
             extra = " | bad_cn=%s" % rec.get("failed_cn", "")
         lines.append("  %-16s %-10s %-5s %-13s %s%s" % (
