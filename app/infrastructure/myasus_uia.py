@@ -40,6 +40,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -71,8 +72,28 @@ function Log([string]$m) {
 function Get-Win {
   $p = Get-Process AsusMyASUS -ErrorAction SilentlyContinue |
        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-  if (-not $p) { return $null }
-  return $AE::FromHandle($p.MainWindowHandle)
+  if ($p) { return $AE::FromHandle($p.MainWindowHandle) }
+  $top = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  for ($i = 0; $i -lt $top.Count; $i++) {
+    $w = $top.Item($i)
+    $nm = ''
+    try { $nm = $w.Current.Name } catch { $nm = '' }
+    if ($nm -match '^MyASUS$') { return $w }
+  }
+  return $null
+}
+
+function Get-WindowHwnd($w) {
+  if ($w) {
+    try {
+      $h = [int64]$w.Current.NativeWindowHandle
+      if ($h -ne 0) { return [IntPtr]$h }
+    } catch {}
+  }
+  $p = Get-Process AsusMyASUS -ErrorAction SilentlyContinue |
+       Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($p) { return $p.MainWindowHandle }
+  return [IntPtr]::Zero
 }
 
 function By-Id($w, [string]$id) {
@@ -506,60 +527,237 @@ function Ensure-UserCenter($w) {
   return $w
 }
 
-function Set-WebEditText($el, [string]$val) {
+function Scroll-WebIntoView($el) {
+  if (-not $el) { return }
+  try { $el.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView() } catch {}
+}
+
+function Find-WebElement($w, [string]$id = '', [string]$namePat = '', $controlType = $null, [bool]$exactName = $false) {
+  if (-not $w) { return $null }
+  if ($id) {
+    $cId = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
+    $allId = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cId)
+    $fallbackId = $null
+    for ($i = 0; $i -lt $allId.Count; $i++) {
+      $el = $allId.Item($i)
+      $nm = ''
+      try { $nm = $el.Current.Name } catch { $nm = '' }
+      if ($nm -match '尋找ASUS網頁|Search ASUS') { continue }
+      try {
+        $r = $el.Current.BoundingRectangle
+        if ($r.Width -gt 0 -and $r.Height -gt 0) { return $el }
+      } catch {}
+      if (-not $fallbackId) { $fallbackId = $el }
+    }
+    if ($fallbackId) { return $fallbackId }
+  }
+  if ($namePat) {
+    $cond = if ($controlType) {
+      New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, $controlType)
+    } else {
+      [System.Windows.Automation.Condition]::TrueCondition
+    }
+    $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $fallbackNm = $null
+    for ($i = 0; $i -lt $all.Count; $i++) {
+      $el = $all.Item($i)
+      $nm = ''
+      try { $nm = $el.Current.Name } catch { $nm = '' }
+      if (-not $nm) { continue }
+      $trimNm = $nm.Trim()
+      if ($trimNm -match '尋找ASUS網頁|Search ASUS') { continue }
+      $matched = if ($exactName) { $trimNm -eq $namePat } else { $trimNm -match $namePat }
+      if (-not $matched) { continue }
+      try {
+        $r = $el.Current.BoundingRectangle
+        if ($r.Width -gt 0 -and $r.Height -gt 0) { return $el }
+      } catch {}
+      if (-not $fallbackNm) { $fallbackNm = $el }
+    }
+    return $fallbackNm
+  }
+  return $null
+}
+
+function Click-WebElement($w, $el, [int]$xOffset = -1) {
+  if (-not $w -or (-not $el)) { return $false }
+  Scroll-WebIntoView $el
+  Start-Sleep -Milliseconds 120
+  $hwnd = Get-WindowHwnd $w
+  try {
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -gt 2 -and $r.Height -gt 2 -and (-not [double]::IsInfinity($r.Left)) -and (-not [double]::IsNaN($r.Left))) {
+      $cx = if ($xOffset -ge 0) { [int]($r.Left + [Math]::Min($xOffset, [int]$r.Width - 2)) } else { [int]($r.Left + $r.Width / 2) }
+      $cy = [int]($r.Top + $r.Height / 2)
+      [WinClick]::ClickAt($hwnd, $cx, $cy)
+      Start-Sleep -Milliseconds 90
+      return $true
+    }
+  } catch {}
+  try { $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } catch {}
+  try { Hit $el; return $true } catch {}
+  return $false
+}
+
+function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
   if (-not $el -or (-not $val)) { return $false }
+  Scroll-WebIntoView $el
+  Start-Sleep -Milliseconds 120
+  $hwnd = Get-WindowHwnd $w
+  $focused = $false
+  try {
+    $r = $el.Current.BoundingRectangle
+    if ($r.Width -gt 2 -and $r.Height -gt 2 -and (-not [double]::IsInfinity($r.Left)) -and (-not [double]::IsNaN($r.Left))) {
+      [WinClick]::ClickAt($hwnd, [int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2))
+      $focused = $true
+    }
+  } catch {}
+  if (-not $focused) {
+    try { $el.SetFocus(); $focused = $true } catch {}
+  }
+  Start-Sleep -Milliseconds 100
+
+  $okPaste = $false
+  try {
+    if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 60 }
+    [System.Windows.Forms.Clipboard]::SetText($val)
+    Start-Sleep -Milliseconds 50
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Start-Sleep -Milliseconds 50
+    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+    Start-Sleep -Milliseconds 50
+    [System.Windows.Forms.SendKeys]::SendWait('^v')
+    Start-Sleep -Milliseconds 140
+    $okPaste = $true
+  } catch {}
+
+  if (-not $isSecret) {
+    $curVal = ''
+    try { $curVal = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $curVal = '' }
+    if ($curVal -eq $val) { return $true }
+  } elseif ($okPaste) {
+    return $true
+  }
+
+  try {
+    $el.SetFocus()
+    Start-Sleep -Milliseconds 90
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Start-Sleep -Milliseconds 50
+    $escaped = $val -replace '([+^%~(){}])', '{$1}'
+    [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    Start-Sleep -Milliseconds 120
+    if (-not $isSecret) {
+      $curVal2 = ''
+      try { $curVal2 = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $curVal2 = '' }
+      if ($curVal2 -eq $val) { return $true }
+    } else {
+      return $true
+    }
+  } catch {}
+
   try {
     $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
     $vp.SetValue($val)
     return $true
   } catch {}
-  try {
-    $el.SetFocus()
-    Start-Sleep -Milliseconds 120
-    Add-Type -AssemblyName System.Windows.Forms
-    [System.Windows.Forms.SendKeys]::SendWait('^a')
-    Start-Sleep -Milliseconds 60
-    $escaped = $val -replace '([+^%~(){}])', '{$1}'
-    [System.Windows.Forms.SendKeys]::SendWait($escaped)
-    return $true
-  } catch {}
   return $false
 }
 
-function Ensure-CheckBoxChecked($el) {
+function Get-CheckBoxOn($el) {
   if (-not $el) { return $false }
   try {
     $tp = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
-      $tp.Toggle()
+    return ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On)
+  } catch { return $false }
+}
+
+function Ensure-CheckBoxChecked($w, $el, [string]$labelPat = '') {
+  if (-not $el -and (-not $labelPat)) { return $false }
+  if ($el -and (Get-CheckBoxOn $el)) { return $true }
+  if ($el) {
+    Scroll-WebIntoView $el
+    Start-Sleep -Milliseconds 80
+    try {
+      $tp = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+      if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        $tp.Toggle()
+        Start-Sleep -Milliseconds 120
+      }
+      if ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { return $true }
+    } catch {}
+  }
+  if ($labelPat -and $w) {
+    $lbl = Find-WebElement $w '' $labelPat $null $false
+    if ($lbl) {
+      Click-WebElement $w $lbl 14 | Out-Null
+      Start-Sleep -Milliseconds 120
+      if ($el -and (Get-CheckBoxOn $el)) { return $true }
+      Click-WebElement $w $lbl -1 | Out-Null
+      Start-Sleep -Milliseconds 120
+      if ($el -and (Get-CheckBoxOn $el)) { return $true }
+      return $true
     }
-    return $true
-  } catch {}
-  try { Hit $el; return $true } catch {}
+  }
+  if ($el) {
+    return (Click-WebElement $w $el -1)
+  }
   return $false
 }
 
 function Find-SsoField($w, [string]$id, [string]$namePat) {
   if (-not $w) { return $null }
   if ($id) {
-    $byId = By-VisibleId $w $id
+    $byId = Find-WebElement $w $id '' $null $false
     if ($byId) { return $byId }
   }
   if ($namePat) {
-    $ec = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-    $edits = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
-    for ($i = 0; $i -lt $edits.Count; $i++) {
-      $ed = $edits.Item($i)
-      if (-not (Is-Visible $ed)) { continue }
-      $nm = ''
-      try { $nm = $ed.Current.Name } catch { $nm = '' }
-      if ($nm -match $namePat -and $nm -notmatch '尋找ASUS網頁|Search') { return $ed }
+    return (Find-WebElement $w '' $namePat ([System.Windows.Automation.ControlType]::Edit) $false)
+  }
+  return $null
+}
+
+function Find-SsoCandidateWindows {
+  $top = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  $ssoFirst = @()
+  $myAsusNext = @()
+  for ($i = 0; $i -lt $top.Count; $i++) {
+    $w = $top.Item($i)
+    $nm = ''
+    $cls = ''
+    try { $nm = $w.Current.Name; $cls = $w.Current.ClassName } catch { continue }
+    if ($nm -match '加入華碩帳號|登入華碩帳號|ASUS Account|account\.asus\.com|Sign up.*ASUS|馬上加入') {
+      $ssoFirst += $w
+      continue
+    }
+    $pid0 = 0
+    try { $pid0 = [int]$w.Current.ProcessId } catch {}
+    $pname = ''
+    if ($pid0 -gt 0) {
+      try { $pname = (Get-Process -Id $pid0 -ErrorAction SilentlyContinue).ProcessName } catch {}
+    }
+    if ($pname -match 'AsusMyASUS|ApplicationFrameHost' -or $nm -match '^MyASUS$') {
+      $myAsusNext += $w
+    } elseif ($nm -match '華碩|ASUS' -and $pname -match 'msedge|chrome|firefox|brave|opera|webview') {
+      $ssoFirst += $w
+    }
+  }
+  return ($ssoFirst + $myAsusNext)
+}
+
+function Find-ActiveSsoWindow([string]$needId = 'txtMail') {
+  foreach ($cand in (Find-SsoCandidateWindows)) {
+    if (Find-WebElement $cand $needId '' $null $false) {
+      return $cand
     }
   }
   return $null
 }
 
 function Open-SsoLoginScreen($w) {
+  $activeWin = Find-ActiveSsoWindow 'txtMail'
+  if ($activeWin) { return $activeWin }
+
   $w = Ensure-UserCenter $w
   if (-not $w) { return $null }
   if (Find-SsoField $w 'txtMail' '帳號|電子郵件|Email') { return $w }
@@ -567,7 +765,9 @@ function Open-SsoLoginScreen($w) {
   $addNew = By-VisibleId $w 'SsoAddNewSsoButton'
   if ($addNew) {
     Hit $addNew
-    Start-Sleep -Milliseconds 1200
+    Start-Sleep -Milliseconds 1400
+    $aw = Find-ActiveSsoWindow 'txtMail'
+    if ($aw) { return $aw }
     return (Get-Win)
   }
   $dd = By-VisibleId $w 'OpenDropDownButton'
@@ -576,17 +776,31 @@ function Open-SsoLoginScreen($w) {
     Start-Sleep -Milliseconds 600
     $w2 = Get-Win
     $addNew2 = By-VisibleId $w2 'SsoAddNewSsoButton'
-    if ($addNew2) { Hit $addNew2; Start-Sleep -Milliseconds 1200; return (Get-Win) }
+    if ($addNew2) {
+      Hit $addNew2
+      Start-Sleep -Milliseconds 1400
+      $aw = Find-ActiveSsoWindow 'txtMail'
+      if ($aw) { return $aw }
+      return (Get-Win)
+    }
     $addTxt = By-Name $w2 '新增.*帳號|Add.*account|其他帳號|登入帳號'
-    if (Is-Visible $addTxt) { Hit $addTxt; Start-Sleep -Milliseconds 1200; return (Get-Win) }
+    if ($addTxt) {
+      Click-WebElement $w2 $addTxt | Out-Null
+      Start-Sleep -Milliseconds 1400
+      $aw = Find-ActiveSsoWindow 'txtMail'
+      if ($aw) { return $aw }
+      return (Get-Win)
+    }
   }
-  $loginBtn = By-Name $w '^登入$|^Login$|^Sign in$'
-  if (Is-Visible $loginBtn) {
-    Hit $loginBtn
-    Start-Sleep -Milliseconds 1200
+  $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
+  if ($loginBtn) {
+    Click-WebElement $w $loginBtn | Out-Null
+    Start-Sleep -Milliseconds 1400
+    $aw = Find-ActiveSsoWindow 'txtMail'
+    if ($aw) { return $aw }
     return (Get-Win)
   }
-  return (Get-Win)
+  return $w
 }
 
 function Switch-CachedAccount([string]$emailAddr) {
@@ -628,10 +842,7 @@ function Switch-CachedAccount([string]$emailAddr) {
         try { $anc = $TW.GetParent($anc) } catch { $anc = $null }
       }
       if (-not $clicked) {
-        $p = Get-Process AsusMyASUS -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-        $hwnd = if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
-        $r = $el.Current.BoundingRectangle
-        [WinClick]::ClickAt($hwnd, [int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2))
+        Click-WebElement $w2 $el | Out-Null
         $clicked = $true
       }
       break
@@ -656,81 +867,161 @@ function Switch-CachedAccount([string]$emailAddr) {
   return ($finalAcc -eq $target)
 }
 
+function Select-WebBirthday($w, [string]$yr = '1995', [string]$mo = '6', [string]$dy = '15') {
+  if (-not $w) { return $false }
+  $yOk = $false; $mOk = $false; $dOk = $false
+
+  $yBox = Find-WebElement $w '' '^(年|Year)$' $null $false
+  if ($yBox -and (Click-WebElement $w $yBox)) {
+    Start-Sleep -Milliseconds 280
+    $yOpt = Find-WebElement $w '' $yr $null $true
+    if ($yOpt -and (Click-WebElement $w $yOpt)) { $yOk = $true }
+    Start-Sleep -Milliseconds 180
+  } elseif (Find-WebElement $w '' '^(19\d\d|20[012]\d)$' $null $false) {
+    $yOk = $true
+  }
+
+  $mBox = Find-WebElement $w '' '^(月|Month)$' $null $false
+  if ($mBox -and (Click-WebElement $w $mBox)) {
+    Start-Sleep -Milliseconds 280
+    $mOpt = Find-WebElement $w '' $mo $null $true
+    if ($mOpt -and (Click-WebElement $w $mOpt)) { $mOk = $true }
+    Start-Sleep -Milliseconds 180
+  }
+
+  $dBox = Find-WebElement $w '' '^(日|Day)$' $null $false
+  if ($dBox -and (Click-WebElement $w $dBox)) {
+    Start-Sleep -Milliseconds 280
+    $dOpt = Find-WebElement $w '' $dy $null $true
+    if ($dOpt -and (Click-WebElement $w $dOpt)) { $dOk = $true }
+    Start-Sleep -Milliseconds 180
+  }
+  return ($yOk -and $mOk -and $dOk)
+}
+
+function Ensure-WebAgreements($w) {
+  $allBox = Find-WebElement $w 'option' '' $null $false
+  $okAll = Ensure-CheckBoxChecked $w $allBox '我同意全部選項|Agree.*all'
+  Start-Sleep -Milliseconds 140
+  $opt1 = Find-WebElement $w 'option1' '' $null $false
+  $opt2 = Find-WebElement $w 'option2' '' $null $false
+  if ($opt1 -and (-not (Get-CheckBoxOn $opt1))) {
+    Ensure-CheckBoxChecked $w $opt1 '我已閱讀並同意.*華碩「隱私權政策」' | Out-Null
+    Start-Sleep -Milliseconds 100
+  }
+  if ($opt2 -and (-not (Get-CheckBoxOn $opt2))) {
+    Ensure-CheckBoxChecked $w $opt2 '我已閱讀並同意.*華碩雲端' | Out-Null
+    Start-Sleep -Milliseconds 100
+  }
+  $ok1 = if ($opt1) { Get-CheckBoxOn $opt1 } else { $okAll }
+  $ok2 = if ($opt2) { Get-CheckBoxOn $opt2 } else { $okAll }
+  return ($okAll -or ($ok1 -and $ok2))
+}
+
 function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
   $w = Open-SsoLoginScreen (Get-Win)
   for ($k = 0; $k -lt 15; $k++) {
+    $aw = Find-ActiveSsoWindow 'txtMail'
+    if ($aw) { $w = $aw }
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pwBox = Find-SsoField $w 'txtPassword1' '密碼|Password'
     if ($mailBox -and $pwBox) {
-      $mOk = Set-WebEditText $mailBox $emailAddr
+      $mOk = Set-WebEditText $w $mailBox $emailAddr $false
       $pOk = $true
-      if ($pw) { $pOk = Set-WebEditText $pwBox $pw }
-      $remBox = By-VisibleId $w 'option'
-      if ($remBox) { Ensure-CheckBoxChecked $remBox | Out-Null }
-      Log ('prepare_login: mail=' + $mOk + ' pw=' + $pOk + ' (waiting for user submit/reCAPTCHA)')
-      return $mOk
+      if ($pw) {
+        $pOk = Set-WebEditText $w $pwBox $pw $true
+        try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+      }
+      $remBox = Find-WebElement $w 'option' '' $null $false
+      $rOk = Ensure-CheckBoxChecked $w $remBox '記住我|Remember me'
+      $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
+      if ($loginBtn) { Scroll-WebIntoView $loginBtn }
+      $winName = ''
+      try { $winName = $w.Current.Name } catch {}
+      $detail = ('win={0} mail={1} pw={2} remember={3}' -f $winName, $mOk, $pOk, $rOk)
+      Log ('UI_DETAIL=' + $detail)
+      Log ('prepare_login: ' + $detail)
+      return ($mOk -and $pOk)
     }
     Start-Sleep -Milliseconds 400
-    $w = Get-Win
   }
+  Log 'UI_DETAIL=txtMail/txtPassword1 not found in MyASUS or browser window'
   Log 'prepare_login: txtMail/txtPassword1 not found in UIA tree'
   return $false
 }
 
 function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
-  $w = Open-SsoLoginScreen (Get-Win)
-  $pw2 = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
-  if (-not $pw2) {
-    $signUp = By-Name $w '立即註冊|Sign up|Create.*account|Register'
-    if (Is-Visible $signUp) {
-      Log 'prepare_register: clicking 立即註冊'
-      Hit $signUp
-      Start-Sleep -Milliseconds 1500
-      $w = Get-Win
+  $w = Find-ActiveSsoWindow 'txtPassword2'
+  if (-not $w) {
+    $w = Open-SsoLoginScreen (Get-Win)
+    $pw2 = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
+    if (-not $pw2) {
+      $signUp = Find-WebElement $w '' '立即註冊|Sign up|Create.*account|Register' $null $false
+      if ($signUp) {
+        Log 'prepare_register: clicking 立即註冊'
+        Click-WebElement $w $signUp | Out-Null
+        Start-Sleep -Milliseconds 1600
+      }
     }
   }
-  for ($k = 0; $k -lt 15; $k++) {
+  for ($k = 0; $k -lt 18; $k++) {
+    $aw = Find-ActiveSsoWindow 'txtPassword2'
+    if ($aw) { $w = $aw }
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pw1Box = Find-SsoField $w 'txtPassword1' '^密碼$|Password'
     $pw2Box = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
     if ($mailBox -and $pw1Box -and $pw2Box) {
-      $mOk = Set-WebEditText $mailBox $emailAddr
-      $p1Ok = Set-WebEditText $pw1Box $pw
-      $p2Ok = Set-WebEditText $pw2Box $pw
-      $agreeAll = By-VisibleId $w 'option'
-      if ($agreeAll) { Ensure-CheckBoxChecked $agreeAll | Out-Null }
-      Log ('prepare_register: mail=' + $mOk + ' pw1=' + $p1Ok + ' pw2=' + $p2Ok + ' (waiting for user birthday/submit/reCAPTCHA)')
+      $mOk = Set-WebEditText $w $mailBox $emailAddr $false
+      $p1Ok = Set-WebEditText $w $pw1Box $pw $true
+      $p2Ok = Set-WebEditText $w $pw2Box $pw $true
+      try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 120 } catch {}
+      $bdayOk = Select-WebBirthday $w '1995' '6' '15'
+      $agOk = Ensure-WebAgreements $w
+      $submitBtn = Find-WebElement $w '' '^加入帳號$|Create account|Sign up' $null $false
+      if ($submitBtn) { Scroll-WebIntoView $submitBtn }
+      $winName = ''
+      try { $winName = $w.Current.Name } catch {}
+      $detail = ('win={0} mail={1} pw1={2} pw2={3} bday={4} agree={5}' -f $winName, $mOk, $p1Ok, $p2Ok, $bdayOk, $agOk)
+      Log ('UI_DETAIL=' + $detail)
+      Log ('prepare_register: ' + $detail)
       return ($mOk -and $p1Ok -and $p2Ok)
     }
     Start-Sleep -Milliseconds 400
-    $w = Get-Win
   }
+  Log 'UI_DETAIL=SignUp inputs (txtMail/txtPassword1/txtPassword2) not found in MyASUS or browser window'
   Log 'prepare_register: registration inputs not found in UIA tree'
   return $false
 }
 
 function Fill-OtpCodeBox([string]$code) {
   if (-not $code) { return $false }
-  $w = Get-Win
+  $w = Find-ActiveSsoWindow ''
+  if (-not $w) { $w = Get-Win }
   if (-not $w) { return $false }
   $otpEd = Find-SsoField $w '' '驗證碼|認證碼|验证码|OTP|verification|code'
   if (-not $otpEd) {
     $ec = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
-    $edits = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
-    for ($i = 0; $i -lt $edits.Count; $i++) {
-      $ed = $edits.Item($i)
-      if (-not (Is-Visible $ed)) { continue }
-      $aid = ''
-      $nm = ''
-      try { $aid = $ed.Current.AutomationId; $nm = $ed.Current.Name } catch {}
-      if ($nm -match '尋找ASUS網頁|Search') { continue }
-      if ($aid -match 'txtMail|txtPassword') { continue }
-      $otpEd = $ed
-      break
+    foreach ($cand in (Find-SsoCandidateWindows)) {
+      $edits = $cand.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
+      for ($i = 0; $i -lt $edits.Count; $i++) {
+        $ed = $edits.Item($i)
+        $aid = ''; $nm = ''
+        try { $aid = $ed.Current.AutomationId; $nm = $ed.Current.Name } catch {}
+        if ($nm -match '尋找ASUS網頁|Search ASUS') { continue }
+        if ($aid -match 'txtMail|txtPassword|SnTF|CnTF') { continue }
+        try {
+          $r = $ed.Current.BoundingRectangle
+          if ($r.Width -le 2 -or $r.Height -le 2) { continue }
+        } catch { continue }
+        $w = $cand
+        $otpEd = $ed
+        break
+      }
+      if ($otpEd) { break }
     }
   }
   if ($otpEd) {
-    $okOtp = Set-WebEditText $otpEd $code
+    $okOtp = Set-WebEditText $w $otpEd $code $false
     Log ('fill_otp: ok=' + $okOtp)
     return $okOtp
   }
@@ -1334,16 +1625,17 @@ class PowerShellMyAsusUiDriver:
             pass
         return False
 
-    def _run_helper_cmd(self, extra_args, timeout=35):
+    def _run_helper_cmd(self, extra_args, timeout=40):
         fd, path = tempfile.mkstemp(suffix=".ps1", prefix="myasus_acc_")
         os.close(fd)
         with open(path, "w", encoding="utf-8-sig") as f:
             f.write(PS_TEMPLATE)
         acct = ""
+        detail = ""
         rc = 1
         try:
             p = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path] + list(extra_args),
+                ["powershell", "-STA", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path] + list(extra_args),
                 cwd=self.base_dir,
                 capture_output=True,
                 timeout=timeout,
@@ -1354,44 +1646,48 @@ class PowerShellMyAsusUiDriver:
                 m = re.search(r"CURRENT_ACCOUNT=(.*)", line)
                 if m:
                     acct = m.group(1).strip().lower()
-        except Exception:
-            pass
+                m_det = re.search(r"UI_DETAIL=(.*)", line)
+                if m_det:
+                    detail = m_det.group(1).strip()
+        except Exception as exc:
+            detail = str(exc)
         finally:
             try:
                 os.remove(path)
             except Exception:
                 pass
-        return rc, acct
+        return rc, acct, detail
 
     def _run_flag_helper(self, flag_name: str):
-        return self._run_helper_cmd([flag_name])
+        rc, acct, _ = self._run_helper_cmd([flag_name])
+        return rc, acct
 
     def probe_current_account(self) -> str:
-        _, acct = self._run_flag_helper("-probeAccountOnly")
+        _, acct, _ = self._run_helper_cmd(["-probeAccountOnly"])
         return acct
 
     def logout_current_account(self):
-        rc, acct = self._run_flag_helper("-logoutOnly")
+        rc, acct, _ = self._run_helper_cmd(["-logoutOnly"])
         return rc == 0, acct
 
     def switch_cached_account(self, email_addr: str):
-        rc, acct = self._run_helper_cmd(["-switchCachedAccount", "-targetEmail", email_addr or ""])
+        rc, acct, _ = self._run_helper_cmd(["-switchCachedAccount", "-targetEmail", email_addr or ""])
         return rc == 0, acct
 
     def prepare_login_form(self, email_addr: str, password: str = ""):
         args = ["-prepareLoginOnly", "-targetEmail", email_addr or ""]
         if password:
             args += ["-targetPassword", password]
-        rc, acct = self._run_helper_cmd(args, timeout=45)
-        return rc == 0, acct
+        rc, acct, detail = self._run_helper_cmd(args, timeout=50)
+        return rc == 0, (acct or detail)
 
     def prepare_register_form(self, email_addr: str, password: str):
         args = ["-prepareRegisterOnly", "-targetEmail", email_addr or "", "-targetPassword", password or ""]
-        rc, acct = self._run_helper_cmd(args, timeout=45)
-        return rc == 0, acct
+        rc, acct, detail = self._run_helper_cmd(args, timeout=55)
+        return rc == 0, (acct or detail)
 
     def fill_otp_code(self, code: str) -> bool:
-        rc, _ = self._run_helper_cmd(["-fillOtpOnly", "-otpCode", code or ""])
+        rc, _, _ = self._run_helper_cmd(["-fillOtpOnly", "-otpCode", code or ""])
         return rc == 0
 
     def run_redeem_attempt(

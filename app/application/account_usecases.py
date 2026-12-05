@@ -66,22 +66,22 @@ def create_account_interactive(
     baseline_uid = otp_client.snapshot_cursor()
     ui_active = bool(ui is not None and ui.is_running())
     ui_prepared = False
-    if ui_active and ui is not None:
-        if normalize_email(ui.probe_current_account()):
+    ui_detail = ""
+    if ui is not None:
+        if ui_active and normalize_email(ui.probe_current_account()):
             prompter.print_line("[MyASUS] Dang dang xuat tai khoan hien tai de mo form dang ky...")
             ui.logout_current_account()
-        ui_prepared, _ = ui.prepare_register_form(email_addr, password)
+        ui_prepared, ui_detail = ui.prepare_register_form(email_addr, password)
 
     if ui_prepared:
-        prompter.print_line("\n[MyASUS] Da mo man hinh '立即註冊' va tu dien san Email + Password + checkbox.")
-        prompter.print_line("Buoc 1: Chon Birthday (ngay sinh) tren man hinh dang ky MyASUS.")
-        prompter.print_line("Buoc 2: Bam '加入帳號' & hoan thanh Google reCAPTCHA thu cong de gui ma OTP.")
+        prompter.print_line("\n[MyASUS] Da tu dien form dang ky (%s)." % (ui_detail or "OK"))
+        prompter.print_line("Chi can kiem tra Birthday/checkbox (neu thieu) -> bam '加入帳號' & qua reCAPTCHA neu hien!")
     else:
-        prompter.print_line("\n[MyASUS] %s" % (
-            "Chua tim thay cua so dang ky MyASUS." if ui_active else "MyASUS chua mo — vui long mo cua so MyASUS truoc."
-        ))
-        prompter.print_line("Buoc 1: Tren cua so MyASUS -> bam '立即註冊' (Sign up).")
-        prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, hoan thanh Google reCAPTCHA thu cong va bam gui ma OTP.")
+        clipboard.copy(email_addr)
+        msg_hint = ui_detail or ("Chua tim thay form dang ky." if ui_active else "MyASUS/cua so dang ky chua mo.")
+        prompter.print_line("\n[MyASUS UI] %s" % msg_hint)
+        prompter.print_line("Buoc 1: Tren MyASUS / trinh duyet ASUS -> mo '立即註冊' (Sign up).")
+        prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, tick checkbox, hoan thanh Google reCAPTCHA va bam '加入帳號'.")
         prompter.print_line("Password (de dan khi can): %s" % password)
 
     prompter.print_line("\n[IMAP] Dang TU DONG lang nghe OTP gui toi %s (khong can nhan Enter; timeout %.0fs)..." % (
