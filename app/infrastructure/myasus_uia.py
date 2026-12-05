@@ -977,7 +977,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
       try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 120 } catch {}
       $bdayOk = Select-WebBirthday $w '1995' '6' '15'
       $agOk = Ensure-WebAgreements $w
-      $submitBtn = Find-WebElement $w '' '^加入帳號$|Create account|Sign up' $null $false
+      $submitBtn = Find-WebElement $w '' '^加入帳號$' $null $false
       $clicked = $false
       if ($submitBtn) {
         Scroll-WebIntoView $submitBtn
