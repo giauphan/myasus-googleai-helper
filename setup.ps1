@@ -201,7 +201,7 @@ if ($pkg) {
             Warn "Could not parse $crmCfg"
         }
     } else {
-        Warn "MyASUS LocalState not initialized yet — launch MyASUS once and sign into your ASUS account."
+        Warn "MyASUS LocalState not initialized yet - launch MyASUS once and sign into your ASUS account."
     }
 } else {
     Warn "Microsoft Store MyASUS (B9ECED6F.ASUSPCAssistant) is NOT installed. Install it from Microsoft Store and sign in once."
@@ -216,7 +216,7 @@ if (Test-Path $devicesLocal) {
     Ok "devices.txt found in parent repo ($devicesParent)"
 } elseif (-not $CheckOnly -and (Test-Path $devicesExample)) {
     Copy-Item $devicesExample $devicesLocal
-    Warn "Created devices.txt in $HelperDir from devices.example.txt — fill in your SN,MODEL,CN lines"
+    Warn "Created devices.txt in $HelperDir from devices.example.txt - fill in your SN,MODEL,CN lines"
 } else {
     Warn "devices.txt missing (create $devicesLocal with SN,MODEL,CN lines)"
 }
