@@ -17,6 +17,7 @@ from app.domain.policies import (
     next_email_index,
 )
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
+from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
 from app.infrastructure.storage import JsonAccountStore, load_otp_config
 from app.presentation.account_cli import format_account_summary, run_account_cli
 
@@ -106,12 +107,14 @@ class AccountPool(JsonAccountStore):
 
 def interactive_create_account(config_path, accounts_path, max_devices=DEFAULT_MAX_DEVICES, custom_email="", custom_password=""):
     cfg = load_otp_config(config_path)
+    ui = PowerShellMyAsusUiDriver(base_dir=HERE, stop_file=os.path.join(HERE, "redeem.stop"))
     return create_account_interactive(
         cfg=cfg,
         otp_client=GmailImapOtpProvider.from_config(cfg),
         account_store=JsonAccountStore(accounts_path, default_max_devices=max_devices),
         clipboard=WindowsClipboard(),
         prompter=ConsolePrompter(),
+        ui=ui,
         max_devices=max_devices,
         custom_email=custom_email,
         custom_password=custom_password,

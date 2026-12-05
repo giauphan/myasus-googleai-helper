@@ -30,6 +30,7 @@ def create_account_interactive(
     account_store: AccountStorePort,
     clipboard: ClipboardPort,
     prompter: UserPromptPort,
+    ui: Optional[MyAsusUiPort] = None,
     max_devices: int = DEFAULT_MAX_DEVICES,
     custom_email: str = "",
     custom_password: str = "",
@@ -63,26 +64,62 @@ def create_account_interactive(
         prompter.print_line("[CLIPBOARD] Da copy EMAIL vao clipboard.")
 
     baseline_uid = otp_client.snapshot_cursor()
-    prompter.print_line("\nBuoc 1: Tren cua so MyASUS / trinh duyet ASUS -> bam '立即註冊' (Sign up).")
-    prompter.print_line("Buoc 2: Dan Email + Password, hoan thanh Google reCAPTCHA thu cong va bam gui ma OTP.")
-    prompter.print_line("Password (de dan khi can): %s" % password)
-    prompter.prompt("Sau khi bam gui ma OTP qua email, nhan [Enter] de tool tu doc OTP tu Gmail IMAP...")
+    ui_active = bool(ui is not None and ui.is_running())
+    ui_prepared = False
+    if ui_active and ui is not None:
+        if normalize_email(ui.probe_current_account()):
+            prompter.print_line("[MyASUS] Dang dang xuat tai khoan hien tai de mo form dang ky...")
+            ui.logout_current_account()
+        ui_prepared, _ = ui.prepare_register_form(email_addr, password)
 
-    prompter.print_line("[IMAP] Dang cho ma OTP gui toi %s (timeout %.0fs)..." % (email_addr, cfg.otp_timeout_sec))
-    code, subj, _to_hdr = otp_client.wait_for_otp(
-        target_to=email_addr,
-        timeout_sec=cfg.otp_timeout_sec,
-        poll_interval=cfg.otp_poll_interval_sec,
-        min_uid=baseline_uid,
-    )
-    if not code:
-        prompter.print_line("[TIMEOUT] Khong thay email OTP ASUS cho %s." % email_addr)
-        return 1
+    if ui_prepared:
+        prompter.print_line("\n[MyASUS] Da mo man hinh '立即註冊' va tu dien san Email + Password + checkbox.")
+        prompter.print_line("Buoc 1: Chon Birthday (ngay sinh) tren man hinh dang ky MyASUS.")
+        prompter.print_line("Buoc 2: Bam '加入帳號' & hoan thanh Google reCAPTCHA thu cong de gui ma OTP.")
+    else:
+        prompter.print_line("\n[MyASUS] %s" % (
+            "Chua tim thay cua so dang ky MyASUS." if ui_active else "MyASUS chua mo — vui long mo cua so MyASUS truoc."
+        ))
+        prompter.print_line("Buoc 1: Tren cua so MyASUS -> bam '立即註冊' (Sign up).")
+        prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, hoan thanh Google reCAPTCHA thu cong va bam gui ma OTP.")
+        prompter.print_line("Password (de dan khi can): %s" % password)
 
+    prompter.print_line("\n[IMAP] Dang TU DONG lang nghe OTP gui toi %s (khong can nhan Enter; timeout %.0fs)..." % (
+        email_addr, cfg.otp_timeout_sec))
+    code = ""
+    subj = ""
+    while not code:
+        code, subj, _to_hdr = otp_client.wait_for_otp(
+            target_to=email_addr,
+            timeout_sec=cfg.otp_timeout_sec,
+            poll_interval=cfg.otp_poll_interval_sec,
+            min_uid=baseline_uid,
+        )
+        if code:
+            break
+        retry_ans = prompter.prompt(
+            "[TIMEOUT %.0fs] Chua thay OTP cho %s. Nhan [Enter] de cho tiep, nhap ma OTP thu cong, hoac go 'q' de huy: " % (
+                cfg.otp_timeout_sec, email_addr)
+        ).strip()
+        if retry_ans.lower() in ("q", "quit", "skip", "n", "no"):
+            return 1
+        if retry_ans.isdigit() and 4 <= len(retry_ans) <= 8:
+            code = retry_ans
+            subj = "manual-input"
+            break
+
+    filled_ui = False
+    if ui_active and ui is not None:
+        filled_ui = ui.fill_otp_code(code)
     copied = clipboard.copy(code)
-    prompter.print_line("[OTP] Nhan duoc ma: %s%s (subject=%s)" % (
-        code, " [da copy vao clipboard]" if copied else "", subj))
-    ans = prompter.prompt("Nhap ma OTP tren vao form ASUS & hoan tat dang ky. Luu tai khoan vao accounts.json? [Y/n]: ").strip().lower()
+    tags = []
+    if filled_ui:
+        tags.append("da tu dien vao o OTP")
+    if copied:
+        tags.append("da copy vao clipboard")
+    tag_str = (" [" + ", ".join(tags) + "]") if tags else ""
+    prompter.print_line("[OTP] Nhan duoc ma: %s%s (subject=%s)" % (code, tag_str, subj))
+    ans = prompter.prompt("Hoan tat xac thuc OTP tren form ASUS. Luu tai khoan vao accounts.json? [Y/n]: ").strip().lower()
     if ans in ("n", "no"):
         prompter.print_line("Da huy luu.")
         return 1
@@ -150,6 +187,23 @@ class AccountSwitcher:
 
         return self._rotate_to_fresh_account(sn, cur, max_per_account=max_per_account)
 
+    def _try_switch_or_prepare_login(self, target_email: str, password: str, cur: str) -> Tuple[bool, bool, str]:
+        """Try switching via cached SSO dropdown first; otherwise logout and prefill login form."""
+        norm_target = normalize_email(target_email)
+        switched, cur_after = self.ui.switch_cached_account(norm_target)
+        cur_after_norm = normalize_email(cur_after or self.ui.probe_current_account())
+        if switched and cur_after_norm == norm_target:
+            return True, False, cur_after_norm
+
+        active = cur_after_norm or normalize_email(cur)
+        if active:
+            self.ui.logout_current_account()
+        prepped, cur_after_prep = self.ui.prepare_login_form(norm_target, password)
+        cur_prep_norm = normalize_email(cur_after_prep)
+        if cur_prep_norm == norm_target:
+            return True, True, cur_prep_norm
+        return False, prepped, cur_prep_norm
+
     def _switch_to_owner(
         self, sn: str, owner: str, cur: str, *, max_per_account: int, dry_run: bool
     ) -> Tuple[str, bool]:
@@ -160,11 +214,15 @@ class AccountSwitcher:
             self.logger.log("[dry-run] SN=%s yeu cau chuyen ve tai khoan cu %s (hien tai: %s)" % (sn, owner, cur or "-"))
             return owner, True
 
-        self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang xuat de chuyen tai khoan..." % (
+        self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
-        if cur:
-            self.ui.logout_current_account()
         pw = self.account_store.accounts.get(owner, {}).get("password", "")
+        switched, prepped, _ = self._try_switch_or_prepare_login(owner, pw, cur)
+        if switched:
+            self.logger.log("Da chuyen nhanh sang tai khoan cu '%s' qua MyASUS SSO." % owner)
+            self.account_store.add_or_update(owner, max_devices=max(1, max_per_account))
+            return owner, True
+
         self.prompter.print_line("\n=== CHUYEN VE TAI KHOAN CU CHO %s ===" % sn)
         self.prompter.print_line("Can dang nhap lai tai khoan : %s" % owner)
         if pw:
@@ -173,25 +231,29 @@ class AccountSwitcher:
                 self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
         elif self.clipboard.copy(owner):
             self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard.")
+        if prepped:
+            self.prompter.print_line("[MyASUS] Da mo man hinh '登入帳號' va tu dien san Email%s." % (
+                " + Password" if pw else " (chua co password trong accounts.json)"))
 
         while True:
             ans = self.prompter.prompt(
-                "Dang nhap '%s' tren MyASUS (xong reCAPTCHA neu co) roi nhan [Enter] (hoac go 'skip' de bo qua SN nay): " % owner
+                "Bam '登入' cho '%s' tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (hoac go 'skip' de bo qua SN nay): " % owner
             ).strip().lower()
             if ans == "skip":
                 return cur, False
-            cur2 = self.ui.probe_current_account()
+            cur2 = normalize_email(self.ui.probe_current_account())
             if cur2 == owner or (not cur2 and ans == ""):
-                return cur2 or owner, True
+                resolved = cur2 or owner
+                self.account_store.add_or_update(resolved, max_devices=max(1, max_per_account))
+                return resolved, True
             if cur2 and cur2 != owner:
                 self.prompter.print_line("[WARN] MyASUS dang dang nhap '%s', khong phai '%s'!" % (cur2, owner))
 
     def _rotate_to_fresh_account(self, sn: str, cur: str, *, max_per_account: int) -> Tuple[str, bool]:
         used_n = count_account_devices(self.account_store.accounts, cur, state_items=self.state_store.items) if cur else 0
         if cur:
-            self.logger.log("Tai khoan '%s' da dat gioi han %d/%d thiet bi -> dang xuat de doi sang tai khoan moi..." % (
+            self.logger.log("Tai khoan '%s' da dat gioi han %d/%d thiet bi -> dang doi sang tai khoan khac..." % (
                 cur, used_n, max_per_account))
-            self.ui.logout_current_account()
 
         cand = self.account_store.next_available_account(
             sn, state_items=self.state_store.items, max_devices=max_per_account, exclude=[cur]
@@ -199,6 +261,12 @@ class AccountSwitcher:
         if cand:
             c_email = cand["email"]
             c_pw = cand.get("password", "")
+            switched, prepped, _ = self._try_switch_or_prepare_login(c_email, c_pw, cur)
+            if switched:
+                self.logger.log("Da chuyen nhanh sang tai khoan '%s' qua MyASUS SSO." % c_email)
+                self.account_store.add_or_update(c_email, max_devices=max_per_account)
+                return c_email, True
+
             cnt = count_account_devices(self.account_store.accounts, c_email, state_items=self.state_store.items)
             self.prompter.print_line("\n=== CHUYEN SANG TAI KHOAN CON TRONG SLOT ===")
             self.prompter.print_line("Email   : %s (%d/%d may)" % (c_email, cnt, max_per_account))
@@ -208,15 +276,20 @@ class AccountSwitcher:
                 self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
             else:
                 self.clipboard.copy(c_email)
+            if prepped:
+                self.prompter.print_line("[MyASUS] Da mo man hinh '登入帳號' va tu dien san Email%s." % (
+                    " + Password" if c_pw else ""))
             ans = self.prompter.prompt(
-                "Dang nhap '%s' tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (go 'skip' de bo qua): " % c_email
+                "Bam '登入' cho '%s' tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (go 'skip' de bo qua): " % c_email
             ).strip().lower()
             if ans == "skip":
                 return "", False
-            cur2 = self.ui.probe_current_account() or c_email
+            cur2 = normalize_email(self.ui.probe_current_account()) or c_email
             self.account_store.add_or_update(cur2, max_devices=max_per_account)
             return cur2, True
 
+        if cur:
+            self.ui.logout_current_account()
         self.prompter.print_line("\n=== CAN TAI KHOAN ASUS MOI (max %d may/tai khoan) ===" % max_per_account)
         if self.create_account_cb is not None:
             ans_new = self.prompter.prompt(
@@ -227,19 +300,38 @@ class AccountSwitcher:
             if ans_new in ("", "y", "yes"):
                 self.create_account_cb()
                 self.account_store.load()
+                cur_post = normalize_email(self.ui.probe_current_account())
+                if (
+                    cur_post
+                    and cur_post != cur
+                    and can_account_accept_device(
+                        self.account_store.accounts,
+                        cur_post,
+                        sn,
+                        state_items=self.state_store.items,
+                        max_devices=max_per_account,
+                        default_max_devices=self.account_store.default_max_devices,
+                    )
+                ):
+                    self.account_store.add_or_update(cur_post, max_devices=max_per_account)
+                    self.logger.log("MyASUS da dang nhap san vao tai khoan moi '%s'." % cur_post)
+                    return cur_post, True
                 new_cand = self.account_store.next_available_account(
                     sn, state_items=self.state_store.items, max_devices=max_per_account, exclude=[cur]
                 )
-                if new_cand and new_cand.get("password"):
-                    self.clipboard.copy(new_cand["password"])
-                    self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_cand["email"])
+                if new_cand:
+                    new_pw = new_cand.get("password", "")
+                    if new_pw:
+                        self.clipboard.copy(new_pw)
+                        self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_cand["email"])
+                    self.ui.prepare_login_form(new_cand["email"], new_pw)
 
         ans2 = self.prompter.prompt(
-            "Dang nhap tai khoan ASUS moi tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (hoac 'skip'): "
+            "Hoan tat dang nhap tai khoan ASUS moi tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (hoac 'skip'): "
         ).strip().lower()
         if ans2 == "skip":
             return "", False
-        cur3 = self.ui.probe_current_account()
+        cur3 = normalize_email(self.ui.probe_current_account())
         if cur3:
             self.account_store.add_or_update(cur3, max_devices=max_per_account)
         return cur3, True

@@ -27,7 +27,14 @@ param(
   [switch]$forceReload,
   [switch]$dryRun,
   [switch]$probeAccountOnly,
-  [switch]$logoutOnly
+  [switch]$logoutOnly,
+  [switch]$switchCachedAccount,
+  [switch]$prepareLoginOnly,
+  [switch]$prepareRegisterOnly,
+  [switch]$fillOtpOnly,
+  [string]$targetEmail = '',
+  [string]$targetPassword = '',
+  [string]$otpCode = ''
 )
 $ErrorActionPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
@@ -499,6 +506,238 @@ function Ensure-UserCenter($w) {
   return $w
 }
 
+function Set-WebEditText($el, [string]$val) {
+  if (-not $el -or (-not $val)) { return $false }
+  try {
+    $vp = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+    $vp.SetValue($val)
+    return $true
+  } catch {}
+  try {
+    $el.SetFocus()
+    Start-Sleep -Milliseconds 120
+    Add-Type -AssemblyName System.Windows.Forms
+    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Start-Sleep -Milliseconds 60
+    $escaped = $val -replace '([+^%~(){}])', '{$1}'
+    [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    return $true
+  } catch {}
+  return $false
+}
+
+function Ensure-CheckBoxChecked($el) {
+  if (-not $el) { return $false }
+  try {
+    $tp = $el.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+      $tp.Toggle()
+    }
+    return $true
+  } catch {}
+  try { Hit $el; return $true } catch {}
+  return $false
+}
+
+function Find-SsoField($w, [string]$id, [string]$namePat) {
+  if (-not $w) { return $null }
+  if ($id) {
+    $byId = By-VisibleId $w $id
+    if ($byId) { return $byId }
+  }
+  if ($namePat) {
+    $ec = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $edits = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
+    for ($i = 0; $i -lt $edits.Count; $i++) {
+      $ed = $edits.Item($i)
+      if (-not (Is-Visible $ed)) { continue }
+      $nm = ''
+      try { $nm = $ed.Current.Name } catch { $nm = '' }
+      if ($nm -match $namePat -and $nm -notmatch '尋找ASUS網頁|Search') { return $ed }
+    }
+  }
+  return $null
+}
+
+function Open-SsoLoginScreen($w) {
+  $w = Ensure-UserCenter $w
+  if (-not $w) { return $null }
+  if (Find-SsoField $w 'txtMail' '帳號|電子郵件|Email') { return $w }
+
+  $addNew = By-VisibleId $w 'SsoAddNewSsoButton'
+  if ($addNew) {
+    Hit $addNew
+    Start-Sleep -Milliseconds 1200
+    return (Get-Win)
+  }
+  $dd = By-VisibleId $w 'OpenDropDownButton'
+  if ($dd) {
+    Hit $dd
+    Start-Sleep -Milliseconds 600
+    $w2 = Get-Win
+    $addNew2 = By-VisibleId $w2 'SsoAddNewSsoButton'
+    if ($addNew2) { Hit $addNew2; Start-Sleep -Milliseconds 1200; return (Get-Win) }
+    $addTxt = By-Name $w2 '新增.*帳號|Add.*account|其他帳號|登入帳號'
+    if (Is-Visible $addTxt) { Hit $addTxt; Start-Sleep -Milliseconds 1200; return (Get-Win) }
+  }
+  $loginBtn = By-Name $w '^登入$|^Login$|^Sign in$'
+  if (Is-Visible $loginBtn) {
+    Hit $loginBtn
+    Start-Sleep -Milliseconds 1200
+    return (Get-Win)
+  }
+  return (Get-Win)
+}
+
+function Switch-CachedAccount([string]$emailAddr) {
+  if (-not $emailAddr) { return $false }
+  $target = $emailAddr.Trim().ToLowerInvariant()
+  $w = Ensure-UserCenter (Get-Win)
+  if (-not $w) { return $false }
+  $cur = Get-CurrentAccountEmail $w
+  if ($cur -eq $target) {
+    Log ('CURRENT_ACCOUNT=' + $cur)
+    return $true
+  }
+  $dd = By-VisibleId $w 'OpenDropDownButton'
+  if (-not $dd) {
+    Log 'switch_cached: OpenDropDownButton not found'
+    return $false
+  }
+  Hit $dd
+  Start-Sleep -Milliseconds 700
+  $w2 = Get-Win
+  if (-not $w2) { return $false }
+  $all = $w2.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $clicked = $false
+  for ($i = 0; $i -lt $all.Count; $i++) {
+    $el = $all.Item($i)
+    if (-not (Is-Visible $el)) { continue }
+    $nm = ''
+    try { $nm = $el.Current.Name } catch { $nm = '' }
+    if ($nm -and ($nm.ToLowerInvariant().Contains($target))) {
+      $curId = ''
+      try { $curId = $el.Current.AutomationId } catch { $curId = '' }
+      if ($curId -eq 'CenterAccountText') { continue }
+      Log ('switch_cached: selecting cached SSO account ' + $target)
+      $anc = $el
+      for ($d = 0; $d -lt 4; $d++) {
+        if (-not $anc) { break }
+        try { $anc.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); $clicked = $true; break } catch {}
+        try { $anc.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); $clicked = $true; break } catch {}
+        try { $anc = $TW.GetParent($anc) } catch { $anc = $null }
+      }
+      if (-not $clicked) {
+        $p = Get-Process AsusMyASUS -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+        $hwnd = if ($p) { $p.MainWindowHandle } else { [IntPtr]::Zero }
+        $r = $el.Current.BoundingRectangle
+        [WinClick]::ClickAt($hwnd, [int]($r.Left + $r.Width / 2), [int]($r.Top + $r.Height / 2))
+        $clicked = $true
+      }
+      break
+    }
+  }
+  if (-not $clicked) {
+    $closeDd = By-VisibleId (Get-Win) 'SsoManagerDropDown_CloseButton'
+    if ($closeDd) { Hit $closeDd }
+    return $false
+  }
+  for ($t = 0; $t -lt 15; $t++) {
+    Start-Sleep -Milliseconds 400
+    $wAfter = Ensure-UserCenter (Get-Win)
+    $nowAcc = Get-CurrentAccountEmail $wAfter
+    if ($nowAcc -eq $target) {
+      Log ('CURRENT_ACCOUNT=' + $nowAcc)
+      return $true
+    }
+  }
+  $finalAcc = Get-CurrentAccountEmail (Get-Win)
+  Log ('CURRENT_ACCOUNT=' + $finalAcc)
+  return ($finalAcc -eq $target)
+}
+
+function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
+  $w = Open-SsoLoginScreen (Get-Win)
+  for ($k = 0; $k -lt 15; $k++) {
+    $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
+    $pwBox = Find-SsoField $w 'txtPassword1' '密碼|Password'
+    if ($mailBox -and $pwBox) {
+      $mOk = Set-WebEditText $mailBox $emailAddr
+      $pOk = $true
+      if ($pw) { $pOk = Set-WebEditText $pwBox $pw }
+      $remBox = By-VisibleId $w 'option'
+      if ($remBox) { Ensure-CheckBoxChecked $remBox | Out-Null }
+      Log ('prepare_login: mail=' + $mOk + ' pw=' + $pOk + ' (waiting for user submit/reCAPTCHA)')
+      return $mOk
+    }
+    Start-Sleep -Milliseconds 400
+    $w = Get-Win
+  }
+  Log 'prepare_login: txtMail/txtPassword1 not found in UIA tree'
+  return $false
+}
+
+function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
+  $w = Open-SsoLoginScreen (Get-Win)
+  $pw2 = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
+  if (-not $pw2) {
+    $signUp = By-Name $w '立即註冊|Sign up|Create.*account|Register'
+    if (Is-Visible $signUp) {
+      Log 'prepare_register: clicking 立即註冊'
+      Hit $signUp
+      Start-Sleep -Milliseconds 1500
+      $w = Get-Win
+    }
+  }
+  for ($k = 0; $k -lt 15; $k++) {
+    $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
+    $pw1Box = Find-SsoField $w 'txtPassword1' '^密碼$|Password'
+    $pw2Box = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
+    if ($mailBox -and $pw1Box -and $pw2Box) {
+      $mOk = Set-WebEditText $mailBox $emailAddr
+      $p1Ok = Set-WebEditText $pw1Box $pw
+      $p2Ok = Set-WebEditText $pw2Box $pw
+      $agreeAll = By-VisibleId $w 'option'
+      if ($agreeAll) { Ensure-CheckBoxChecked $agreeAll | Out-Null }
+      Log ('prepare_register: mail=' + $mOk + ' pw1=' + $p1Ok + ' pw2=' + $p2Ok + ' (waiting for user birthday/submit/reCAPTCHA)')
+      return ($mOk -and $p1Ok -and $p2Ok)
+    }
+    Start-Sleep -Milliseconds 400
+    $w = Get-Win
+  }
+  Log 'prepare_register: registration inputs not found in UIA tree'
+  return $false
+}
+
+function Fill-OtpCodeBox([string]$code) {
+  if (-not $code) { return $false }
+  $w = Get-Win
+  if (-not $w) { return $false }
+  $otpEd = Find-SsoField $w '' '驗證碼|認證碼|验证码|OTP|verification|code'
+  if (-not $otpEd) {
+    $ec = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
+    $edits = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
+    for ($i = 0; $i -lt $edits.Count; $i++) {
+      $ed = $edits.Item($i)
+      if (-not (Is-Visible $ed)) { continue }
+      $aid = ''
+      $nm = ''
+      try { $aid = $ed.Current.AutomationId; $nm = $ed.Current.Name } catch {}
+      if ($nm -match '尋找ASUS網頁|Search') { continue }
+      if ($aid -match 'txtMail|txtPassword') { continue }
+      $otpEd = $ed
+      break
+    }
+  }
+  if ($otpEd) {
+    $okOtp = Set-WebEditText $otpEd $code
+    Log ('fill_otp: ok=' + $okOtp)
+    return $okOtp
+  }
+  Log 'fill_otp: OTP input box not found'
+  return $false
+}
+
 function Logout-CurrentMyAsus($w) {
   $w = Ensure-UserCenter $w
   if (-not $w) { return $false }
@@ -697,6 +936,22 @@ if ($probeAccountOnly) {
 if ($logoutOnly) {
   $okOut = Logout-CurrentMyAsus (Get-Win)
   if ($okOut) { exit 0 } else { exit 1 }
+}
+if ($switchCachedAccount) {
+  $okSw = Switch-CachedAccount $targetEmail
+  if ($okSw) { exit 0 } else { exit 1 }
+}
+if ($prepareLoginOnly) {
+  $okPl = Prepare-SsoLoginForm $targetEmail $targetPassword
+  if ($okPl) { exit 0 } else { exit 1 }
+}
+if ($prepareRegisterOnly) {
+  $okPr = Prepare-SsoRegisterForm $targetEmail $targetPassword
+  if ($okPr) { exit 0 } else { exit 1 }
+}
+if ($fillOtpOnly) {
+  $okOtp = Fill-OtpCodeBox $otpCode
+  if ($okOtp) { exit 0 } else { exit 1 }
 }
 
 Log ('=== worker start cn={0} sn={1} expectedSub={2} forceReload={3} interval={4} submit={5} max={6} dryRun={7} ===' -f $cn, $sn, $expectedSub, $forceReload, $interval, $submitDelay, $maxAttempts, $dryRun)
@@ -1079,7 +1334,7 @@ class PowerShellMyAsusUiDriver:
             pass
         return False
 
-    def _run_flag_helper(self, flag_name: str):
+    def _run_helper_cmd(self, extra_args, timeout=35):
         fd, path = tempfile.mkstemp(suffix=".ps1", prefix="myasus_acc_")
         os.close(fd)
         with open(path, "w", encoding="utf-8-sig") as f:
@@ -1088,10 +1343,10 @@ class PowerShellMyAsusUiDriver:
         rc = 1
         try:
             p = subprocess.run(
-                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path, flag_name],
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path] + list(extra_args),
                 cwd=self.base_dir,
                 capture_output=True,
-                timeout=35,
+                timeout=timeout,
             )
             rc = p.returncode
             out = (p.stdout or b"").decode("utf-8", "replace")
@@ -1108,6 +1363,9 @@ class PowerShellMyAsusUiDriver:
                 pass
         return rc, acct
 
+    def _run_flag_helper(self, flag_name: str):
+        return self._run_helper_cmd([flag_name])
+
     def probe_current_account(self) -> str:
         _, acct = self._run_flag_helper("-probeAccountOnly")
         return acct
@@ -1115,6 +1373,26 @@ class PowerShellMyAsusUiDriver:
     def logout_current_account(self):
         rc, acct = self._run_flag_helper("-logoutOnly")
         return rc == 0, acct
+
+    def switch_cached_account(self, email_addr: str):
+        rc, acct = self._run_helper_cmd(["-switchCachedAccount", "-targetEmail", email_addr or ""])
+        return rc == 0, acct
+
+    def prepare_login_form(self, email_addr: str, password: str = ""):
+        args = ["-prepareLoginOnly", "-targetEmail", email_addr or ""]
+        if password:
+            args += ["-targetPassword", password]
+        rc, acct = self._run_helper_cmd(args, timeout=45)
+        return rc == 0, acct
+
+    def prepare_register_form(self, email_addr: str, password: str):
+        args = ["-prepareRegisterOnly", "-targetEmail", email_addr or "", "-targetPassword", password or ""]
+        rc, acct = self._run_helper_cmd(args, timeout=45)
+        return rc == 0, acct
+
+    def fill_otp_code(self, code: str) -> bool:
+        rc, _ = self._run_helper_cmd(["-fillOtpOnly", "-otpCode", code or ""])
+        return rc == 0
 
     def run_redeem_attempt(
         self,

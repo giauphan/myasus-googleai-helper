@@ -74,23 +74,59 @@ class GmailImapOtpProvider:
             except Exception:
                 pass
 
-    def snapshot_cursor(self) -> int:
-        conn = self._connect()
+    def _max_uid_in_folder(self, conn, folder: str) -> int:
         try:
-            conn.select("INBOX", readonly=True)
-            typ, data = conn.uid("SEARCH", None, "ALL")
-            if typ != "OK" or not data or not data[0]:
+            typ, _ = conn.select(folder, readonly=True)
+            if typ != "OK":
+                return 0
+            typ2, data = conn.uid("SEARCH", None, "ALL")
+            if typ2 != "OK" or not data or not data[0]:
                 return 0
             uids = data[0].split()
             return int(uids[-1]) if uids else 0
+        except Exception:
+            return 0
+
+    def snapshot_cursor(self) -> int:
+        conn = self._connect()
+        try:
+            return self._max_uid_in_folder(conn, "INBOX")
         finally:
             try:
                 conn.logout()
             except Exception:
                 pass
 
+    def _scan_folder_for_otp(self, conn, folder: str, baseline_uid: int, seen_uids: set, target_to: str):
+        try:
+            typ, _ = conn.select(folder, readonly=True)
+            if typ != "OK":
+                return "", "", ""
+            typ2, data = conn.uid("SEARCH", None, "ALL")
+            if typ2 != "OK" or not data or not data[0]:
+                return "", "", ""
+            all_uids = [int(u) for u in data[0].split()]
+            candidates = [u for u in all_uids if u > baseline_uid and (folder, u) not in seen_uids]
+            for uid in reversed(candidates[-15:]):
+                seen_uids.add((folder, uid))
+                ftyp, fdata = conn.uid("FETCH", str(uid), "(RFC822)")
+                if ftyp != "OK" or not fdata:
+                    continue
+                raw_bytes = b""
+                for item in fdata:
+                    if isinstance(item, tuple) and len(item) >= 2:
+                        raw_bytes = item[1]
+                        break
+                code, subj, to_hdr = extract_asus_otp_from_email(raw_bytes, target_to=target_to)
+                if code:
+                    return code, subj, to_hdr
+        except Exception:
+            return "", "", ""
+        return "", "", ""
+
     def wait_for_otp(self, target_to: str = "", timeout_sec: float = 120.0, poll_interval: float = 3.0, min_uid=None):
-        baseline_uid = self.snapshot_cursor() if min_uid is None else int(min_uid)
+        inbox_baseline = self.snapshot_cursor() if min_uid is None else int(min_uid)
+        spam_baseline = None
         deadline = time.time() + max(10.0, float(timeout_sec))
         seen_uids = set()
 
@@ -98,24 +134,14 @@ class GmailImapOtpProvider:
             conn = None
             try:
                 conn = self._connect()
-                conn.select("INBOX", readonly=True)
-                typ, data = conn.uid("SEARCH", None, "ALL")
-                if typ == "OK" and data and data[0]:
-                    all_uids = [int(u) for u in data[0].split()]
-                    candidates = [u for u in all_uids if u > baseline_uid and u not in seen_uids]
-                    for uid in reversed(candidates[-15:]):
-                        seen_uids.add(uid)
-                        ftyp, fdata = conn.uid("FETCH", str(uid), "(RFC822)")
-                        if ftyp != "OK" or not fdata:
-                            continue
-                        raw_bytes = b""
-                        for item in fdata:
-                            if isinstance(item, tuple) and len(item) >= 2:
-                                raw_bytes = item[1]
-                                break
-                        code, subj, to_hdr = extract_asus_otp_from_email(raw_bytes, target_to=target_to)
-                        if code:
-                            return code, subj, to_hdr
+                if spam_baseline is None:
+                    spam_baseline = self._max_uid_in_folder(conn, '"[Gmail]/Spam"')
+                code, subj, to_hdr = self._scan_folder_for_otp(conn, "INBOX", inbox_baseline, seen_uids, target_to)
+                if code:
+                    return code, subj, to_hdr
+                code, subj, to_hdr = self._scan_folder_for_otp(conn, '"[Gmail]/Spam"', spam_baseline, seen_uids, target_to)
+                if code:
+                    return code, subj, to_hdr
             finally:
                 if conn is not None:
                     try:

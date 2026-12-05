@@ -103,6 +103,7 @@ def build_redeem_service(
             account_store=account_store,
             clipboard=clipboard,
             prompter=prompter,
+            ui=ui,
             max_devices=max_per_account,
         )
 

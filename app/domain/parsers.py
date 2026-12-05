@@ -109,6 +109,10 @@ def extract_asus_otp_from_email(raw_bytes: bytes, target_to: str = ""):
         alt_headers = [
             _decode_mime_header(msg.get("Delivered-To", "")),
             _decode_mime_header(msg.get("X-Original-To", "")),
+            _decode_mime_header(msg.get("X-Forwarded-To", "")),
+            _decode_mime_header(msg.get("X-Forwarded-For", "")),
+            _decode_mime_header(msg.get("Envelope-To", "")),
+            _decode_mime_header(msg.get("Resent-To", "")),
         ]
         alt_headers.extend(_decode_mime_header(v) for v in (msg.get_all("Received") or []))
         if target_clean not in " ".join(alt_headers).lower():

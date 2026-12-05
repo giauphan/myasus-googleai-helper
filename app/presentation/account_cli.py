@@ -2,6 +2,7 @@
 """CLI controller and formatting helpers for ASUS account & Gmail IMAP management."""
 
 import argparse
+import os
 import sys
 import time
 
@@ -9,6 +10,7 @@ from app.application.account_usecases import create_account_interactive
 from app.domain.models import DEFAULT_MAX_DEVICES
 from app.domain.policies import normalize_email, normalize_sn
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
+from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
 from app.infrastructure.storage import JsonAccountStore, load_otp_config
 
 
@@ -86,12 +88,15 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         return 0
 
     if a.create_account:
+        base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
+        ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
         return create_account_interactive(
             cfg=cfg,
             otp_client=otp_client,
             account_store=pool,
             clipboard=clipboard,
             prompter=ConsolePrompter(),
+            ui=ui,
             max_devices=a.max_devices,
             custom_password=a.password,
         )
