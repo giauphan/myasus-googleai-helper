@@ -516,17 +516,38 @@ def load_devices(path: str, logger=None):
     return devices
 
 
+ASUS_ELIGIBLE_MODELS_URL = "https://dlcdnwebimgs.asus.com/files/media/202607/19800b40-fe82-4c4d-b0c7-96b2e9af5ff9/model.json"
+
+
 def load_eligible_subs(primary_path: str, fallback_path: str = ""):
-    path = primary_path
-    if not os.path.exists(path):
-        if fallback_path and os.path.exists(fallback_path):
-            path = fallback_path
-        else:
+    path = ""
+    for cand in (primary_path, fallback_path):
+        if cand and os.path.exists(cand):
+            path = cand
+            break
+    if not path and primary_path:
+        try:
+            import urllib.request
+            with urllib.request.urlopen(ASUS_ELIGIBLE_MODELS_URL, timeout=8.0) as resp:
+                raw_bytes = resp.read()
+            json.loads(raw_bytes.decode("utf-8"))
+            with open(primary_path, "wb") as wf:
+                wf.write(raw_bytes)
+            path = primary_path
+        except Exception:
             return {}
+    if not path:
+        return {}
     subs = {}
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
+        for item in data.get("models", []):
+            if isinstance(item, dict):
+                m = str(item.get("model") or "").strip().upper()
+                s = str(item.get("subscription") or "").strip().lower()
+                if m and s in ("pro", "plus"):
+                    subs[m] = s
         for m in data.get("pro", []):
             subs[str(m).strip().upper()] = "pro"
         for m in data.get("plus", []):

@@ -12,7 +12,7 @@ from app.application.ports import (
     StateStorePort,
     UserPromptPort,
 )
-from app.domain.models import DEFAULT_MAX_DEVICES, OtpConfig
+from app.domain.models import DEFAULT_MAX_DEVICES, DeviceStatus, OtpConfig
 from app.domain.policies import (
     build_timestamped_account_email,
     can_account_accept_device,
@@ -157,6 +157,8 @@ class AccountSwitcher:
         logger: LoggerPort,
         prompter: UserPromptPort,
         create_account_cb: Optional[Callable[[], int]] = None,
+        default_password: str = "",
+        managed_domain: str = "",
     ):
         self.state_store = state_store
         self.account_store = account_store
@@ -165,6 +167,30 @@ class AccountSwitcher:
         self.logger = logger
         self.prompter = prompter
         self.create_account_cb = create_account_cb
+        self.default_password = (default_password or "").strip()
+        self.managed_domain = (managed_domain or "").strip().lstrip("@").lower()
+        self._skipped_owners = set()
+
+    def _resolve_password(self, email_addr: str) -> str:
+        norm = normalize_email(email_addr)
+        pw = (self.account_store.accounts.get(norm, {}).get("password") or "").strip()
+        if pw:
+            return pw
+        if (
+            self.default_password
+            and self.default_password != "ChangeMe_StrongPass!2026"
+            and self.managed_domain
+            and norm.endswith("@" + self.managed_domain)
+        ):
+            return self.default_password
+        return ""
+
+    def _touch_account(self, email_addr: str, max_per_account: int) -> None:
+        norm = normalize_email(email_addr)
+        if not norm:
+            return
+        limit = None if norm in self.account_store.accounts else max(1, max_per_account)
+        self.account_store.add_or_update(norm, max_devices=limit)
 
     def ensure_for_device(
         self,
@@ -176,12 +202,19 @@ class AccountSwitcher:
     ) -> Tuple[str, bool]:
         srec = self.state_store.get(sn)
         owner = normalize_email(srec.get("account") or "")
+        if owner and owner in self._skipped_owners:
+            self.logger.log("Bo qua SN=%s vi tai khoan cu '%s' da duoc chon skip trong phien nay." % (sn, owner))
+            return normalize_email(current_acc), False
+
         if max_per_account <= 0 and not owner:
             return current_acc or self.ui.probe_current_account(), True
 
         cur = normalize_email(current_acc or self.ui.probe_current_account())
         if owner:
             return self._switch_to_owner(sn, owner, cur, max_per_account=max_per_account, dry_run=dry_run)
+
+        if srec.get("status") == DeviceStatus.OTHER_ACCOUNT:
+            return cur, True
 
         if (
             max_per_account > 0
@@ -195,7 +228,7 @@ class AccountSwitcher:
                 default_max_devices=self.account_store.default_max_devices,
             )
         ):
-            self.account_store.add_or_update(cur, max_devices=max_per_account)
+            self._touch_account(cur, max_per_account)
             return cur, True
 
         if dry_run:
@@ -206,15 +239,14 @@ class AccountSwitcher:
     def _try_switch_or_prepare_login(self, target_email: str, password: str, cur: str) -> Tuple[bool, bool, str]:
         """Try switching via cached SSO dropdown first; otherwise logout and prefill login form."""
         norm_target = normalize_email(target_email)
-        active = normalize_email(cur)
-        if active:
-            switched, cur_after = self.ui.switch_cached_account(norm_target)
-            cur_after_norm = normalize_email(cur_after or self.ui.probe_current_account())
-            if switched and cur_after_norm == norm_target:
-                return True, False, cur_after_norm
-            active = cur_after_norm or active
-            if active:
-                self.ui.logout_current_account()
+        switched, cur_after = self.ui.switch_cached_account(norm_target)
+        cur_after_norm = normalize_email(cur_after)
+        if switched and (cur_after_norm or normalize_email(self.ui.probe_current_account())) == norm_target:
+            return True, False, norm_target
+
+        active = cur_after_norm or normalize_email(cur)
+        if active and active != norm_target:
+            self.ui.logout_current_account()
 
         prepped, detail_or_acc = self.ui.prepare_login_form(norm_target, password)
         maybe_acc = normalize_email(detail_or_acc)
@@ -226,7 +258,7 @@ class AccountSwitcher:
         self, sn: str, owner: str, cur: str, *, max_per_account: int, dry_run: bool
     ) -> Tuple[str, bool]:
         if cur == owner:
-            self.account_store.add_or_update(owner, max_devices=max(1, max_per_account))
+            self._touch_account(owner, max_per_account)
             return owner, True
         if dry_run:
             self.logger.log("[dry-run] SN=%s yeu cau chuyen ve tai khoan cu %s (hien tai: %s)" % (sn, owner, cur or "-"))
@@ -234,11 +266,11 @@ class AccountSwitcher:
 
         self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
-        pw = self.account_store.accounts.get(owner, {}).get("password", "")
+        pw = self._resolve_password(owner)
         switched, prepped, ui_detail = self._try_switch_or_prepare_login(owner, pw, cur)
         if switched:
             self.logger.log("Da chuyen nhanh sang tai khoan cu '%s' qua MyASUS SSO." % owner)
-            self.account_store.add_or_update(owner, max_devices=max(1, max_per_account))
+            self._touch_account(owner, max_per_account)
             return owner, True
 
         self.prompter.print_line("\n=== CHUYEN VE TAI KHOAN CU CHO %s ===" % sn)
@@ -248,7 +280,7 @@ class AccountSwitcher:
             if self.clipboard.copy(pw):
                 self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
         elif self.clipboard.copy(owner):
-            self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard (chua luu password cua acc nay trong accounts.json).")
+            self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard (go 'pw:<mat_khau>' de luu & tu dien password).")
         if prepped:
             self.prompter.print_line("[MyASUS] Da tu dien Email%s (%s)." % (
                 " + Password + Remember me" if pw else " + Remember me", ui_detail or "OK"))
@@ -256,18 +288,30 @@ class AccountSwitcher:
             self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
 
         while True:
-            ans = self.prompter.prompt(
-                "Bam '登入' cho '%s' tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (hoac go 'skip' de bo qua SN nay): " % owner
-            ).strip().lower()
-            if ans == "skip":
-                return cur, False
+            raw_ans = self.prompter.prompt(
+                "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (go 'pw:<pass>' de dien pass, 'skip' de bo qua): " % owner
+            ).strip()
+            low_ans = raw_ans.lower()
+            if low_ans == "skip":
+                self._skipped_owners.add(owner)
+                return normalize_email(self.ui.probe_current_account()), False
+            if raw_ans.startswith("pw:") and len(raw_ans) > 3:
+                pw = raw_ans[3:].strip()
+                self.account_store.add_or_update(owner, password=pw)
+                self.clipboard.copy(pw)
+                ok_fill, det = self.ui.prepare_login_form(owner, pw)
+                self.prompter.print_line("[OK] Da luu password cho %s va %s (%s)." % (
+                    owner, "tu dien vao MyASUS" if ok_fill else "copy vao clipboard", det or "OK"))
+                continue
             cur2 = normalize_email(self.ui.probe_current_account())
-            if cur2 == owner or (not cur2 and ans == ""):
+            if cur2 == owner or low_ans == "force":
                 resolved = cur2 or owner
-                self.account_store.add_or_update(resolved, max_devices=max(1, max_per_account))
+                self._touch_account(resolved, max_per_account)
                 return resolved, True
             if cur2 and cur2 != owner:
                 self.prompter.print_line("[WARN] MyASUS dang dang nhap '%s', khong phai '%s'!" % (cur2, owner))
+            else:
+                self.prompter.print_line("[WARN] Chua thay '%s' dang nhap tren MyASUS (bam '登入' & dong popup Remember ID, hoac go 'force' / 'skip')." % owner)
 
     def _rotate_to_fresh_account(self, sn: str, cur: str, *, max_per_account: int) -> Tuple[str, bool]:
         used_n = count_account_devices(self.account_store.accounts, cur, state_items=self.state_store.items) if cur else 0
@@ -280,11 +324,11 @@ class AccountSwitcher:
         )
         if cand:
             c_email = cand["email"]
-            c_pw = cand.get("password", "")
-            switched, prepped, _ = self._try_switch_or_prepare_login(c_email, c_pw, cur)
+            c_pw = cand.get("password") or self._resolve_password(c_email)
+            switched, prepped, ui_detail = self._try_switch_or_prepare_login(c_email, c_pw, cur)
             if switched:
                 self.logger.log("Da chuyen nhanh sang tai khoan '%s' qua MyASUS SSO." % c_email)
-                self.account_store.add_or_update(c_email, max_devices=max_per_account)
+                self._touch_account(c_email, max_per_account)
                 return c_email, True
 
             cnt = count_account_devices(self.account_store.accounts, c_email, state_items=self.state_store.items)
@@ -297,16 +341,28 @@ class AccountSwitcher:
             else:
                 self.clipboard.copy(c_email)
             if prepped:
-                self.prompter.print_line("[MyASUS] Da mo man hinh '登入帳號' va tu dien san Email%s." % (
-                    " + Password" if c_pw else ""))
-            ans = self.prompter.prompt(
-                "Bam '登入' cho '%s' tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (go 'skip' de bo qua): " % c_email
-            ).strip().lower()
-            if ans == "skip":
-                return "", False
-            cur2 = normalize_email(self.ui.probe_current_account()) or c_email
-            self.account_store.add_or_update(cur2, max_devices=max_per_account)
-            return cur2, True
+                self.prompter.print_line("[MyASUS] Da tu dien Email%s (%s)." % (
+                    " + Password + Remember me" if c_pw else " + Remember me", ui_detail or "OK"))
+            elif ui_detail:
+                self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
+            while True:
+                ans = self.prompter.prompt(
+                    "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (go 'skip' de bo qua): " % c_email
+                ).strip().lower()
+                if ans == "skip":
+                    return normalize_email(self.ui.probe_current_account()), False
+                cur2 = normalize_email(self.ui.probe_current_account())
+                if cur2 and can_account_accept_device(
+                    self.account_store.accounts, cur2, sn,
+                    state_items=self.state_store.items, max_devices=max_per_account,
+                    default_max_devices=self.account_store.default_max_devices,
+                ):
+                    self._touch_account(cur2, max_per_account)
+                    return cur2, True
+                if ans == "force":
+                    self._touch_account(c_email, max_per_account)
+                    return c_email, True
+                self.prompter.print_line("[WARN] Chua thay tai khoan hop le dang nhap (hien tai: %s). Hoan tat dang nhap roi Enter, hoac go 'force'/'skip'." % (cur2 or "chua dang nhap"))
 
         if cur:
             self.ui.logout_current_account()
@@ -316,9 +372,12 @@ class AccountSwitcher:
                 "Khong con tai khoan trong slot trong accounts.json. Tao tai khoan moi bang Gmail IMAP OTP? [Y/n/skip]: "
             ).strip().lower()
             if ans_new == "skip":
-                return "", False
+                return normalize_email(self.ui.probe_current_account()), False
             if ans_new in ("", "y", "yes"):
-                self.create_account_cb()
+                try:
+                    self.create_account_cb()
+                except Exception as exc:
+                    self.prompter.print_line("[WARN] Khong the tao tai khoan tu dong: %s" % exc)
                 self.account_store.load()
                 cur_post = normalize_email(self.ui.probe_current_account())
                 if (
@@ -333,7 +392,7 @@ class AccountSwitcher:
                         default_max_devices=self.account_store.default_max_devices,
                     )
                 ):
-                    self.account_store.add_or_update(cur_post, max_devices=max_per_account)
+                    self._touch_account(cur_post, max_per_account)
                     self.logger.log("MyASUS da dang nhap san vao tai khoan moi '%s'." % cur_post)
                     return cur_post, True
                 new_cand = self.account_store.next_available_account(
@@ -346,12 +405,21 @@ class AccountSwitcher:
                         self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_cand["email"])
                     self.ui.prepare_login_form(new_cand["email"], new_pw)
 
-        ans2 = self.prompter.prompt(
-            "Hoan tat dang nhap tai khoan ASUS moi tren MyASUS (hoan thanh reCAPTCHA neu co) roi nhan [Enter] (hoac 'skip'): "
-        ).strip().lower()
-        if ans2 == "skip":
-            return "", False
-        cur3 = normalize_email(self.ui.probe_current_account())
-        if cur3:
-            self.account_store.add_or_update(cur3, max_devices=max_per_account)
-        return cur3, True
+        while True:
+            ans2 = self.prompter.prompt(
+                "Hoan tat dang nhap tai khoan ASUS moi tren MyASUS roi nhan [Enter] (hoac 'skip'): "
+            ).strip().lower()
+            if ans2 == "skip":
+                return normalize_email(self.ui.probe_current_account()), False
+            cur3 = normalize_email(self.ui.probe_current_account())
+            if cur3 and can_account_accept_device(
+                self.account_store.accounts, cur3, sn,
+                state_items=self.state_store.items, max_devices=max_per_account,
+                default_max_devices=self.account_store.default_max_devices,
+            ):
+                self._touch_account(cur3, max_per_account)
+                return cur3, True
+            if ans2 == "force" and cur3:
+                self._touch_account(cur3, max_per_account)
+                return cur3, True
+            self.prompter.print_line("[WARN] Chua phat hien tai khoan moi tren MyASUS (hien tai: %s). Dang nhap xong nhan Enter hoac go 'skip'." % (cur3 or "chua dang nhap"))

@@ -61,8 +61,10 @@ def load_devices(path=DEFAULT_DEVICES_FILE):
     return [(d.sn, d.model, d.cn) for d in _load_devices_entries(path, logger=_DEFAULT_LOGGER)]
 
 
-def load_eligible_subs(path=ELIGIBLE_MODELS_FILE):
-    return _load_eligible(path, fallback_path=os.path.join(HERE, "eligible_models.json"))
+def load_eligible_subs(path=None):
+    local_file = os.path.join(HERE, "eligible_models.json")
+    primary = path or (local_file if os.path.exists(local_file) else ELIGIBLE_MODELS_FILE)
+    return _load_eligible(primary, fallback_path=ELIGIBLE_MODELS_FILE)
 
 
 def run_one_device(cn, sn, model, model_override, attempts, interval, submit_delay,
@@ -71,6 +73,7 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
                    state_cache=None, wait_hours=DEFAULT_WAIT_HOURS,
                    post_reg_wait=8.0, transient_retries=2, transient_delay=8.0,
                    account_pool=None, active_account="", max_per_account=DEFAULT_MAX_DEVICES):
+    state = state_cache or JsonDeviceStateStore(DEFAULT_STATE_FILE)
     pool = account_pool or JsonAccountStore(os.path.join(HERE, "accounts.json"), default_max_devices=max(1, max_per_account))
     ui = PowerShellMyAsusUiDriver(
         base_dir=HERE,
@@ -79,7 +82,7 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
         browser_history=BrowserHistoryOfferFinder(),
     )
     svc = RedeemBatchService(
-        state_store=state_cache,
+        state_store=state,
         account_store=pool,
         offer_output=_DEFAULT_OFFER_STORE,
         report_output=CsvStatusReportStore(),
@@ -87,7 +90,7 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
         ui=ui,
         logger=_DEFAULT_LOGGER,
         account_switcher=AccountSwitcher(
-            state_store=state_cache,
+            state_store=state,
             account_store=pool,
             ui=ui,
             clipboard=WindowsClipboard(),
@@ -107,6 +110,7 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
         dry_run=dry_run,
         no_engine=no_engine,
         force_reload=force_reload,
+        inject_timeout=inject_timeout,
         reload_wait=reload_wait,
         post_reg_wait=post_reg_wait,
         transient_retries=transient_retries,

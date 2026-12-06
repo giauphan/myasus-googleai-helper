@@ -10,6 +10,7 @@ import time
 from app.application.account_usecases import AccountSwitcher, create_account_interactive
 from app.application.redeem_usecases import RedeemBatchService
 from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus
+from app.domain.policies import resolve_model_sub
 from app.infrastructure.browser_history import BrowserHistoryOfferFinder
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.memory_patcher import DeviceInjectSubprocessPatcher
@@ -92,6 +93,8 @@ def build_redeem_service(
     offer_output = CsvAndXlsxOfferStore(logger=logger)
     report_output = CsvStatusReportStore()
 
+    otp_cfg = load_otp_config(gmail_config) if os.path.exists(gmail_config) else None
+
     def _create_account_cb():
         if not os.path.exists(gmail_config):
             return 1
@@ -115,6 +118,8 @@ def build_redeem_service(
         logger=logger,
         prompter=prompter,
         create_account_cb=_create_account_cb if os.path.exists(gmail_config) else None,
+        default_password=(otp_cfg.default_account_password if otp_cfg else ""),
+        managed_domain=(otp_cfg.email_domain if otp_cfg else ""),
     )
     service = RedeemBatchService(
         state_store=state_store,
@@ -161,7 +166,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--status", action="store_true", help="查看当前缓存状态（已注册 / 等 24h / 已领链接）并退出")
     ap.add_argument("--only-wait24", action="store_true", help="只跑处于 24h 等待队列中且已到时间的设备")
     ap.add_argument("--only-retry", action="store_true", help="只跑上次出现临时服务器错误的设备（retry_later）")
-    ap.add_argument("--force-retry", action="store_true", help="忽略冷却时间和历史失败缓存，强制重试")
+    ap.add_argument("--force-retry", "--force", dest="force_retry", action="store_true", help="忽略冷却时间和历史失败缓存，强制重试")
     ap.add_argument("--wait-hours", type=float, default=24.0, help="遇到 24h 提示时记录的等待小时数（默认 24）")
     ap.add_argument("--post-reg-wait", type=float, default=8.0, help="新注册 SN 后等待服务端同步的秒数（默认 8）")
     ap.add_argument("--transient-retries", type=int, default=2, help="遇到「伺服器發生問題」时单机额外自动重试次数（默认 2）")
@@ -196,8 +201,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         logger=logger,
     )
     eligible_subs = load_eligible_subs(
-        os.path.join(os.path.dirname(base_dir), "eligible_models.json"),
-        fallback_path=os.path.join(base_dir, "eligible_models.json"),
+        os.path.join(base_dir, "eligible_models.json"),
+        fallback_path=os.path.join(os.path.dirname(base_dir), "eligible_models.json"),
     )
 
     if a.status:
@@ -262,7 +267,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             eligible_subs=eligible_subs,
             active_account=active_acc,
         )
-        service.refresh_report(a.report_csv, eligible_subs=eligible_subs)
+        rep_devs = load_devices(a.input, logger=logger) if os.path.exists(a.input) else None
+        service.refresh_report(a.report_csv, devices=rep_devs, eligible_subs=eligible_subs)
         return rc
 
     if not os.path.exists(a.input):
@@ -275,7 +281,10 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         return 2
 
     if a.sub != "all":
-        devices = [d for d in all_devices if eligible_subs.get(d.model.upper(), "") == a.sub]
+        devices = [
+            d for d in all_devices
+            if resolve_model_sub(d.model, eligible_subs, cached_sub=state_store.get(d.sn).get("sub") or "") == a.sub
+        ]
     else:
         devices = all_devices
     if not devices:

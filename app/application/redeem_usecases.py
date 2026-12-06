@@ -14,7 +14,7 @@ from app.application.ports import (
     StateStorePort,
 )
 from app.domain.models import BatchOptions, DeviceEntry
-from app.domain.policies import evaluate_device_eligibility, normalize_email
+from app.domain.policies import evaluate_device_eligibility, normalize_email, resolve_model_sub
 
 
 class RedeemBatchService:
@@ -75,7 +75,8 @@ class RedeemBatchService:
         active_account: str = "",
     ) -> Tuple[int, str, str]:
         sub_key = (model_override or model or "").strip().upper()
-        expected_sub = eligible_subs.get(sub_key, "")
+        cached_sub = (self.state_store.get(sn).get("sub") or "") if sn else ""
+        expected_sub = resolve_model_sub(sub_key, eligible_subs, cached_sub=cached_sub)
         skip_reg = bool(sn and self.state_store.is_registered(sn))
 
         if sn and not opts.no_engine and not opts.dry_run:
@@ -142,7 +143,8 @@ class RedeemBatchService:
                 account=rec_acc,
             )
             if rec_acc and any(ev in ev_set for ev in ("REGISTERED_NEW", "REGISTERED_OK", "REDEEMED", "WAIT_24H", "INVALID_CN")):
-                self.account_store.add_or_update(rec_acc, max_devices=max(1, opts.max_per_account))
+                limit = None if rec_acc in self.account_store.accounts else max(1, opts.max_per_account)
+                self.account_store.add_or_update(rec_acc, max_devices=limit)
                 self.account_store.bind_device(rec_acc, sn)
 
         return res.exit_code, link, resolved_acc
@@ -167,19 +169,17 @@ class RedeemBatchService:
         skip_count = 0
         ran_live = 0
         prev_model = ""
-        active_acc = "" if (opts.no_account_switch or opts.dry_run) else self.ui.probe_current_account()
-        if active_acc:
-            self.logger.log("当前 MyASUS 登录账号：%s（单账号上限 %s 台）" % (
-                active_acc, opts.max_per_account if opts.max_per_account > 0 else "不限"))
+        active_acc = ""
 
         try:
             runnable = []
             for idx, dev in enumerate(devices, 1):
-                sub_label = eligible_subs.get(dev.model.upper(), "unknown")
+                srec_init = self.state_store.get(dev.sn)
+                sub_label = resolve_model_sub(dev.model, eligible_subs, cached_sub=srec_init.get("sub") or "") or "unknown"
                 if self.saved_link_reader:
                     saved_link = self.saved_link_reader(dev.sn)
                     if saved_link:
-                        file_sub = eligible_subs.get(dev.model.upper(), "")
+                        file_sub = resolve_model_sub(dev.model, eligible_subs, cached_sub=srec_init.get("sub") or "")
                         try:
                             self.offer_output.append_link(output_path, file_sub, saved_link)
                         except Exception:
@@ -210,6 +210,12 @@ class RedeemBatchService:
 
                 owner = normalize_email(self.state_store.get(dev.sn).get("account") or "")
                 runnable.append((idx, dev, sub_label, skip_why, owner))
+
+            if runnable and not opts.no_account_switch and not opts.dry_run:
+                active_acc = normalize_email(self.ui.probe_current_account())
+                if active_acc:
+                    self.logger.log("当前 MyASUS 登录账号：%s（单账号上限 %s 台）" % (
+                        active_acc, opts.max_per_account if opts.max_per_account > 0 else "不限"))
 
             if not opts.no_account_switch and runnable:
                 runnable.sort(key=lambda item: (

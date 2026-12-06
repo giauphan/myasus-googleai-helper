@@ -230,18 +230,18 @@ if ((Test-Path $kvLocal) -or (Test-Path $kvParent)) {
     Warn "Optional probe config kv_extract.json missing (UI worker still works without it; see kv_extract.example.json if needed)"
 }
 
-$scanPy = Join-Path $ParentDir 'daily_device_scan.py'
-$eligPath = Join-Path $ParentDir 'eligible_models.json'
-if (Test-Path $scanPy) {
-    if (Test-Path $eligPath) {
-        Ok "eligible_models.json present ($eligPath)"
-    } elseif (-not $CheckOnly) {
-        Write-Host "  Fetching eligible_models.json from ASUS CDN..."
-        $eligExit = Invoke-Native { & $targetPy -c "import sys; sys.path.insert(0, r'$ParentDir'); import daily_device_scan as s; m=s.load_eligible_models(refresh=True); print('Models:', len(m))" }
-        if ($eligExit -eq 0 -and (Test-Path $eligPath)) { Ok "Downloaded eligible_models.json" } else { Warn "Could not download eligible_models.json (check network)" }
-    } else {
-        Warn "eligible_models.json missing"
-    }
+$eligLocal = Join-Path $HelperDir 'eligible_models.json'
+$eligParent = Join-Path $ParentDir 'eligible_models.json'
+if (Test-Path $eligLocal) {
+    Ok "eligible_models.json present ($eligLocal)"
+} elseif (Test-Path $eligParent) {
+    Ok "eligible_models.json present ($eligParent)"
+} elseif (-not $CheckOnly) {
+    Write-Host "  Fetching eligible_models.json from ASUS CDN..."
+    $eligExit = Invoke-Native { & $targetPy -c "import urllib.request; raw=urllib.request.urlopen('https://dlcdnwebimgs.asus.com/files/media/202607/19800b40-fe82-4c4d-b0c7-96b2e9af5ff9/model.json', timeout=10).read(); open(r'$eligLocal','wb').write(raw)" }
+    if ($eligExit -eq 0 -and (Test-Path $eligLocal)) { Ok "Downloaded eligible_models.json" } else { Warn "Could not download eligible_models.json (check network)" }
+} else {
+    Warn "eligible_models.json missing"
 }
 
 # 6. Stale runtime cleanup & syntax check

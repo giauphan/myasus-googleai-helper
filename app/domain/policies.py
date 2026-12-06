@@ -16,6 +16,19 @@ def normalize_sn(sn: str) -> str:
     return (sn or "").strip().upper()
 
 
+def resolve_model_sub(model: str, eligible_subs: dict = None, cached_sub: str = "") -> str:
+    """Resolve model subscription tier ('pro' / 'plus' / '') with hyphen-SKU fallback."""
+    subs = eligible_subs or {}
+    key = (model or "").strip().upper()
+    if key:
+        if key in subs:
+            return subs[key]
+        base_key = key.split("-", 1)[0]
+        if base_key and base_key in subs:
+            return subs[base_key]
+    return (cached_sub or "").strip().lower()
+
+
 def apply_outcome_to_record(
     rec: dict,
     *,
@@ -80,6 +93,8 @@ def apply_outcome_to_record(
     elif "OTHER_ACCOUNT" in ev_set:
         out["registered"] = False
         out["status"] = DeviceStatus.OTHER_ACCOUNT
+        if clean_acc and normalize_email(out.get("account") or "") == clean_acc:
+            out.pop("account", None)
         out["message"] = clean_msg or "registered to another account"
     elif "NO_OFFER" in ev_set:
         out["status"] = DeviceStatus.NO_OFFER
@@ -89,6 +104,8 @@ def apply_outcome_to_record(
             out["status"] = DeviceStatus.RETRY_LATER
         if clean_msg:
             out["message"] = clean_msg
+    elif out.get("registered") and not out.get("status"):
+        out["status"] = DeviceStatus.REGISTERED
 
     return out
 
@@ -107,7 +124,7 @@ def evaluate_device_eligibility(
     rec = rec or {}
     status = rec.get("status", "")
 
-    if status == DeviceStatus.REDEEMED and not force_retry:
+    if status == DeviceStatus.REDEEMED and (rec.get("link") or not force_retry):
         return False, "already redeemed (%s)" % (rec.get("link") or "saved")
 
     if only_wait24:
@@ -118,15 +135,22 @@ def evaluate_device_eligibility(
             rem_h = (until_ts - ts) / 3600.0
             return False, "waiting 24h cooldown (%.1fh left, ready at %s)" % (
                 rem_h, rec.get("wait_until", "-"))
-        return True, "wait_24h ready"
+        return True, ("wait_24h forced retry" if (force_retry and until_ts > ts) else "wait_24h ready")
 
     if only_retry:
         if status == DeviceStatus.RETRY_LATER:
             return True, DeviceStatus.RETRY_LATER
         if status == DeviceStatus.WAIT_24H:
             until_ts = float(rec.get("wait_until_ts") or 0)
-            if until_ts <= ts or force_retry:
+            if until_ts <= ts:
                 return True, "wait_24h ready"
+            if force_retry:
+                return True, "wait_24h forced retry"
+            rem_h = (until_ts - ts) / 3600.0
+            return False, "waiting 24h cooldown (%.1fh left, ready at %s)" % (
+                rem_h, rec.get("wait_until", "-"))
+        if status == DeviceStatus.REGISTERED or (rec.get("registered") and not status):
+            return True, "registered; retrying claim"
         if status == DeviceStatus.INVALID_CN and cn and cn != rec.get("failed_cn"):
             return True, "CN updated; retrying"
         return False, "not in retry queue (status=%s)" % (status or "new")
@@ -200,7 +224,7 @@ def build_status_report_rows(items_map: dict, devices=None, eligible_subs=None):
         seen.add(key)
         rec = items_map.get(key, {})
         model = (dev_model or rec.get("model") or "").strip()
-        sub_type = subs_map.get(model.upper(), "") or rec.get("sub") or "unknown"
+        sub_type = resolve_model_sub(model, subs_map, cached_sub=rec.get("sub") or "") or "unknown"
         status = rec.get("status") or (DeviceStatus.REGISTERED if rec.get("registered") else DeviceStatus.NEW)
         rows.append((key, model, sub_type, status, short_status_message(rec)))
 
@@ -209,7 +233,7 @@ def build_status_report_rows(items_map: dict, devices=None, eligible_subs=None):
             continue
         seen.add(key)
         model = (rec.get("model") or "").strip()
-        sub_type = subs_map.get(model.upper(), "") or rec.get("sub") or "unknown"
+        sub_type = resolve_model_sub(model, subs_map, cached_sub=rec.get("sub") or "") or "unknown"
         status = rec.get("status") or (DeviceStatus.REGISTERED if rec.get("registered") else DeviceStatus.NEW)
         rows.append((key, model, sub_type, status, short_status_message(rec)))
 
@@ -323,7 +347,9 @@ def account_owns_device(accounts_map: dict, email_addr: str, sn: str, state_item
     if key in ((accounts_map or {}).get(norm, {}).get("devices") or []):
         return True
     if state_items:
-        return normalize_email(state_items.get(key, {}).get("account") or "") == norm
+        srec = state_items.get(key, {})
+        if srec.get("status") != DeviceStatus.OTHER_ACCOUNT:
+            return normalize_email(srec.get("account") or "") == norm
     return False
 
 

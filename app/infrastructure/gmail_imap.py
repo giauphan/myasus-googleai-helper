@@ -90,7 +90,9 @@ class GmailImapOtpProvider:
     def snapshot_cursor(self) -> int:
         conn = self._connect()
         try:
-            return self._max_uid_in_folder(conn, "INBOX")
+            inbox_uid = self._max_uid_in_folder(conn, "INBOX")
+            self._spam_cursor = self._max_uid_in_folder(conn, '"[Gmail]/Spam"')
+            return inbox_uid
         finally:
             try:
                 conn.logout()
@@ -126,7 +128,7 @@ class GmailImapOtpProvider:
 
     def wait_for_otp(self, target_to: str = "", timeout_sec: float = 120.0, poll_interval: float = 3.0, min_uid=None):
         inbox_baseline = self.snapshot_cursor() if min_uid is None else int(min_uid)
-        spam_baseline = None
+        spam_baseline = getattr(self, "_spam_cursor", None)
         deadline = time.time() + max(10.0, float(timeout_sec))
         seen_uids = set()
 

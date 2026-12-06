@@ -1,0 +1,3416 @@
+{
+  "source": "",
+  "title": "",
+  "models": [
+    {
+      "series": "ProArt",
+      "model": "H7607BA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7407BA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606GM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606GP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "HN7306EA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "HN7306EAC",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ProArt",
+      "model": "HT7407NA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook Duo",
+      "model": "UX8406CA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook Duo",
+      "model": "UX8407AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UX5406SA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UX5606SA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UX5406AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5606KA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5406GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5606GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook A",
+      "model": "UX3407QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook A",
+      "model": "UX3407RA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook A",
+      "model": "UX3407NA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook A",
+      "model": "UX3607OA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook A",
+      "model": "UX3607QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3405CA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM3405GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM3406GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3480AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3480KA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3480QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607VH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607VJ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607VM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607VP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607VU",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S Flip",
+      "model": "TP5408QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S Flip",
+      "model": "TP5608QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3407SA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3607SA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3407AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3607AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3407HA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3407KA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3607HA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3607KA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3407GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3607GA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3407CA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3407QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3407VA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3607CA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3607QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3607VA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5406SA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5406SAL",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3407AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3607AA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S3607NA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5406IA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5408QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5452MA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5608QA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5652MA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1407KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1607KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1807HA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404VAP",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404VAPF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404VAPB",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404VAPBF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1407CA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1407QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VAPB",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VAPBF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VAPF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605VAPBF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1607CA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1607QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704VAPBF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704VAP",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704VAPF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1405NAQ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1405UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1407GA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502NAQ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502XA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1605NAQ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1605UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1607GA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1807GA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404MAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1407AA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504MAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1607AA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1652DA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1652XA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704MAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VAP",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1404FAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1404TA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1404TAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504FAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504TA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504TAF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504FA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504GA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E510KAB",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7606WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "HN7306WI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "HN7306WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "HN7306WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "HT5306QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5406NA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5406UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5406WA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5506NA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5506UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5506WA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5606NA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5606UA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5606WA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7606WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7606WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N6506MJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N6506MU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N6506MV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5406MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5506MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5507QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5606MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM3406HA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5606WA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UX5304MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX8406MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1405VAP",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VAP_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1505VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605VAP",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E1504FA_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7604JI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7604JV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3405VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3405VC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3405VF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3405ZF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3504VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3504ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3604VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3604ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3605VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3605VJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605ZF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605ZU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook RTX",
+      "model": "K3605ZV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3704VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "K5404VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "K5504VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "K5504VN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502VJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6604JI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6604JV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1405YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1505YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1605XA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1605YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M3504YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M3604YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M3704YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500QF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500XU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500XV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "T3304GA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TN3402YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TN3604YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3402VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3604VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM3504DA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5302LA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP3404VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP6502ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP6502ZD",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3402VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3404VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3404VC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3405MA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UX5304VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX6404VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX6404VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX7602BZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX7602VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX8402VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX8402VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "W7604J3D",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1403VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1404ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1405VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1502VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1502ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504VA_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1504ZA_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1505ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605VA_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704VA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1704ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "E210KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H5600QE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H5600QM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H5600QR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7600HM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7600ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7600ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "H7600ZX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "K3402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "K3502ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6400ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6500ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6500ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6500ZH",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6501ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502HC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502HE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6502ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602HC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602HE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "K6602ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1402IA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1403QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1502IA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1503IA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1503QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1603IA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1603QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1702QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "M1703QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M3401QC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3402QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3402RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M3500QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3502QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M3502RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5402RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5602QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "M5602RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6400QC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6400RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500IH",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500QB",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500QC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500QE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500QH",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6500RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6501RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M6501RR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7400QC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7400QE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7600QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7600QC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7600QE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7600RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "M7601RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N7401ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N7600ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N7601ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "N7601ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook S",
+      "model": "S5602ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "T3300KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TN3402QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP470EZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go Flip",
+      "model": "TP1400KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go Flip",
+      "model": "TP1401KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Flip",
+      "model": "TP3402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM3402YA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook S",
+      "model": "UM5302TA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM5401QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UM5401RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UM6702RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UM6702RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UN5401QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UN5401RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP5302ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP5401EA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UP5401ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX325SA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX325UAZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX425UAZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX535QA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX535QE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook Flip",
+      "model": "UX562UG",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX582HM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX582HS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX582ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX582ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX3402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5400EA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5400EG",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5400ZB",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5400ZF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5401EA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5401EAJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5401ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook",
+      "model": "UX5401ZAS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "UX7602ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX8402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX8402ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zenbook DUO",
+      "model": "UX9702AA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "W5600Q2A",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "W7600H3A",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "W7600H5A",
+      "subscription": "Plus"
+    },
+    {
+      "series": "ProArt",
+      "model": "W7600Z3A",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X415FA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "X415KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Go",
+      "model": "X515KA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1402ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1403ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1405ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1503ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1603ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605EA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605PA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1605ZA_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1702ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook",
+      "model": "X1703ZA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "X3400PH",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "X7400PC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Vivobook Pro",
+      "model": "X7600PC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX651AX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX651AR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU606AX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU606AW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU606AR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU606AP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU606AM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU405AW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU405AR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU405AP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU405AM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403GM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605CX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605CW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605CR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605CP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605CM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605KP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605KM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605KH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403WW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403WR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403WP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403WM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ302EA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ302EAC",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G835LXG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G835LWG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614PW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G635LX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G635LW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G635LR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G835LX",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G835LW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G835LR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615LW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615LR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615LP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615LM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615LH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815LW",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815LR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815LP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815LM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615JPR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615JMR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615JHR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G615JH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815JPR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815JMR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G815JHR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614PP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614PM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614PH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G814PP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G814PM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G814PH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614FP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614FM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614FH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G814FP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G814FM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614PR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "Strix",
+      "model": "G614FR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608LP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608LPG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608LM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608LMG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608LH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JPR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JMR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JMI",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JHR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JHI",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX608JH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608FP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608FM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608PP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608PM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608UP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608UM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608UMI",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608UHI",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808FR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808PR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808FP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808PP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808FM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808PM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808UP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808UM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA808UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610JH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610JM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610JP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610UJ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610UM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX610UP",
+      "subscription": "Pro"
+    },
+    {
+      "series": "ASUS Laptop",
+      "model": "V3607UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401KM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401KH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401UM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401UH",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401GM",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401EA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NCG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NCQ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VU",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VJB",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VJR",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VJG",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707VJB",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617NTQ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VUA",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607NU",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607NUQ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NUQ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607VJ",
+      "subscription": "Pro"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401UU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401UV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA401WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NC_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NCR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NF_IN",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA506NFR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507UI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507UU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507UV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607NUR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607PI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607PU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA607PV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608WI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA608WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA706NF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA706NFR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607JI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607JIR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607JU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607JV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX607JVR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JIR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JVR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G634JYR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G634JZR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JIR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JVR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G834JYR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G834JZR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA403UV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605WI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605WU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA605WV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605MI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605MU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605MV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605MY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU605MZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507NI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507NU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507NUR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507NV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507NVR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507RF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507XI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507XU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507XV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617NS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617NSR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617NT",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617NTR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617RS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617XS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA617XT",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NUR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707NVR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707XI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707XU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707XV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX506HF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZC4",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZE4",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX706HF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZC4",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZE4",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G614JZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G634JY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G634JZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713PI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713PU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713PV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733PY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733PZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G814JZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G834JY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G834JZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402NZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402XI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402XU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402XV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402XY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402XZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603VJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU604VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU604VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU604VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU604VY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU604VZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV302XA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV302XF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV302XI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV302XU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV302XV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV601VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV601VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV601VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX650PI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX650PU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX650PV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX650PY",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GX650PZ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ301VF",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ301VI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ301VU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GZ301VV",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA507RR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707RR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FA707RW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX507ZR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX517ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX517ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX517ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX517ZR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "TUF",
+      "model": "FX707ZR",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G513RX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G533ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G533ZS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G533ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G533ZX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G713RX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733CM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733CW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733CX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733ZS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Strix",
+      "model": "G733ZX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402RI",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402RJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402RK",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA402RU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RJ",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RK",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RS",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RU",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GA503RX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZE",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZM",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZW",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Zephyrus",
+      "model": "GU603ZX",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV301RA",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV301RC",
+      "subscription": "Plus"
+    },
+    {
+      "series": "Flow",
+      "model": "GV301RE",
+      "subscription": "Plus"
+    }
+  ]
+}
