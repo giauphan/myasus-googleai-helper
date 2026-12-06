@@ -69,6 +69,25 @@ public static class WinClick {
         System.Threading.Thread.Sleep(30);
         return PostMessage(target, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
     }
+    public static bool PostText(IntPtr hwnd, int sx, int sy, string text) {
+        if (hwnd == IntPtr.Zero) return false;
+        IntPtr target = DeepestChild(hwnd, sx, sy);
+        if (!PostClick(hwnd, sx, sy)) return false;
+        System.Threading.Thread.Sleep(80);
+        for (int i = 0; i < 48; i++) {
+            PostMessage(target, 0x0100, (IntPtr)0x08, IntPtr.Zero);
+            PostMessage(target, 0x0101, (IntPtr)0x08, IntPtr.Zero);
+        }
+        System.Threading.Thread.Sleep(40);
+        if (!string.IsNullOrEmpty(text)) {
+            foreach (char ch in text) {
+                PostMessage(target, 0x0102, (IntPtr)ch, IntPtr.Zero);
+                System.Threading.Thread.Sleep(12);
+            }
+        }
+        System.Threading.Thread.Sleep(60);
+        return true;
+    }
     static IntPtr DeepestChild(IntPtr root, int sx, int sy) {
         IntPtr cur = root;
         for (int i = 0; i < 16; i++) {
@@ -731,15 +750,37 @@ function Click-WebElement($w, $el, [int]$xOffset = -1) {
 function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
   if (-not $el) { return $false }
   if ($BG) {
+    $vpOk = $false
     try {
       $vpBg = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
       $vpBg.SetValue($val)
       Start-Sleep -Milliseconds 120
       $rbBg = ''
       try { $rbBg = [string]$vpBg.Current.Value } catch { $rbBg = '' }
-      if ($isSecret) { return ($rbBg.Length -gt 0 -or (-not $val)) }
-      return ($rbBg -eq $val)
-    } catch { return $false }
+      if (-not $isSecret) {
+        if ($rbBg -eq $val) { return $true }
+      } elseif ($rbBg.Length -gt 0 -or (-not $val)) {
+        return $true
+      }
+    } catch {}
+    # Chromium/WebView2 often blocks or hides ValuePattern on <input type="password">:
+    # type directly into the WebView2 child HWND via WM_CHAR without stealing foreground focus.
+    try {
+      Scroll-WebIntoView $el
+      Start-Sleep -Milliseconds 80
+      $hwndBg = Get-WindowHwnd $w
+      $rBg = $el.Current.BoundingRectangle
+      if ($hwndBg -ne [IntPtr]::Zero -and $rBg.Width -gt 2 -and $rBg.Height -gt 2 -and (-not [double]::IsInfinity($rBg.Left)) -and (-not [double]::IsNaN($rBg.Left))) {
+        $okPost = [WinClick]::PostText($hwndBg, [int]($rBg.Left + $rBg.Width / 2), [int]($rBg.Top + $rBg.Height / 2), $val)
+        if ($okPost) {
+          if ($isSecret) { return $true }
+          $rbPost = ''
+          try { $rbPost = [string]$el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $rbPost = '' }
+          return ($rbPost -eq $val)
+        }
+      }
+    } catch {}
+    return $false
   }
   Scroll-WebIntoView $el
   Start-Sleep -Milliseconds 120
@@ -2375,7 +2416,14 @@ class PowerShellMyAsusUiDriver:
             timeout=50,
             extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
         )
-        return rc == 0, (acct or detail)
+        if rc == 0:
+            return True, (acct or detail)
+        # If UIA opened the WebView2 SSO login form (after logout) but failed to fill/click (e.g. password field),
+        # retry via CDP now that the SSO WebView2 target is live on port 9222.
+        cdp_retry = self.cdp.prepare_login_form(email_addr, password)
+        if cdp_retry is not None and cdp_retry[0]:
+            return cdp_retry
+        return False, (acct or detail)
 
     def prepare_register_form(self, email_addr: str, password: str):
         cdp_res = self.cdp.prepare_register_form(email_addr, password)

@@ -35,6 +35,7 @@ def create_account_interactive(
     max_devices: int = DEFAULT_MAX_DEVICES,
     custom_email: str = "",
     custom_password: str = "",
+    auto_confirm: bool = False,
 ) -> int:
     """Guide user through ASUS SSO sign-up (pausing for visible reCAPTCHA) and fetch IMAP OTP."""
     email_domain = (cfg.email_domain or "").strip().lower()
@@ -137,10 +138,19 @@ def create_account_interactive(
         tags.append("da copy vao clipboard")
     tag_str = (" [" + ", ".join(tags) + "]") if tags else ""
     prompter.print_line("[OTP] Nhan duoc ma: %s%s (subject=%s)" % (code, tag_str, subj))
-    ans = prompter.prompt("Hoan tat xac thuc OTP tren form ASUS. Luu tai khoan vao accounts.json? [Y/n]: ").strip().lower()
-    if ans in ("n", "no"):
-        prompter.print_line("Da huy luu.")
-        return 1
+    if auto_confirm:
+        if ui is not None and filled_ui:
+            norm_new = normalize_email(email_addr)
+            wait_end = time.time() + 12.0
+            while time.time() < wait_end:
+                if normalize_email(ui.probe_current_account()) == norm_new:
+                    break
+                time.sleep(1.5)
+    else:
+        ans = prompter.prompt("Hoan tat xac thuc OTP tren form ASUS. Luu tai khoan vao accounts.json? [Y/n]: ").strip().lower()
+        if ans in ("n", "no"):
+            prompter.print_line("Da huy luu.")
+            return 1
     account_store.add_or_update(email_addr, password=password, max_devices=max_devices, status="active")
     prompter.print_line("[OK] Da luu %s vao %s (max_devices=%d)." % (email_addr, account_store.path, max_devices))
     return 0
@@ -563,42 +573,45 @@ class AccountSwitcher:
             self.ui.logout_current_account()
         self.prompter.print_line("\n=== CAN TAI KHOAN ASUS MOI (max %d may/tai khoan) ===" % max_per_account)
         if self.create_account_cb is not None:
-            ans_new = self.prompter.prompt(
-                "Khong con tai khoan trong slot trong accounts.json. Tao tai khoan moi bang Gmail IMAP OTP? [Y/n/skip]: "
-            ).strip().lower()
-            if ans_new == "skip":
-                return normalize_email(self.ui.probe_current_account()), False
-            if ans_new in ("", "y", "yes"):
-                try:
-                    self.create_account_cb()
-                except Exception as exc:
-                    self.prompter.print_line("[WARN] Khong the tao tai khoan tu dong: %s" % exc)
-                self.account_store.load()
-                cur_post = normalize_email(self.ui.probe_current_account())
-                if (
-                    cur_post
-                    and cur_post != cur
-                    and can_account_accept_device(
-                        self.account_store.accounts,
-                        cur_post,
-                        sn,
-                        state_items=self.state_store.items,
-                        max_devices=max_per_account,
-                        default_max_devices=self.account_store.default_max_devices,
-                    )
-                ):
-                    self._touch_account(cur_post, max_per_account)
-                    self.logger.log("MyASUS da dang nhap san vao tai khoan moi '%s'." % cur_post)
-                    return cur_post, True
-                new_cand = self.account_store.next_available_account(
-                    sn, state_items=self.state_store.items, max_devices=max_per_account, exclude=[cur]
+            self.logger.log("Khong con tai khoan trong slot trong accounts.json -> tu dong tao tai khoan ASUS moi bang Gmail IMAP OTP...")
+            try:
+                self.create_account_cb()
+            except Exception as exc:
+                self.prompter.print_line("[WARN] Khong the tao tai khoan tu dong: %s" % exc)
+            self.account_store.load()
+            cur_post = normalize_email(self.ui.probe_current_account())
+            if (
+                cur_post
+                and cur_post != cur
+                and can_account_accept_device(
+                    self.account_store.accounts,
+                    cur_post,
+                    sn,
+                    state_items=self.state_store.items,
+                    max_devices=max_per_account,
+                    default_max_devices=self.account_store.default_max_devices,
                 )
-                if new_cand:
-                    new_pw = new_cand.get("password", "")
-                    if new_pw:
-                        self.clipboard.copy(new_pw)
-                        self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_cand["email"])
-                    self.ui.prepare_login_form(new_cand["email"], new_pw)
+            ):
+                self._touch_account(cur_post, max_per_account)
+                self.logger.log("MyASUS da dang nhap san vao tai khoan moi '%s'." % cur_post)
+                return cur_post, True
+            new_cand = self.account_store.next_available_account(
+                sn, state_items=self.state_store.items, max_devices=max_per_account, exclude=[cur]
+            )
+            if new_cand:
+                new_email = new_cand["email"]
+                new_pw = new_cand.get("password") or self._resolve_password(new_email)
+                otp_cursor_new = self._snapshot_otp_cursor()
+                if new_pw:
+                    self.clipboard.copy(new_pw)
+                    self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_email)
+                prepped_new, _det_new = self.ui.prepare_login_form(new_email, new_pw)
+                if new_pw and prepped_new:
+                    auto_new = self._auto_wait_login_when_pw_known(new_email, otp_cursor_new)
+                    if auto_new == normalize_email(new_email):
+                        self.logger.log("Da tu dong dang nhap tai khoan moi '%s' thanh cong." % new_email)
+                        self._touch_account(new_email, max_per_account)
+                        return normalize_email(new_email), True
 
         while True:
             ans2 = self.prompter.prompt(

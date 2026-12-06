@@ -114,6 +114,7 @@ def build_redeem_service(
             prompter=prompter,
             ui=ui,
             max_devices=max_per_account,
+            auto_confirm=True,
         )
 
     switcher = AccountSwitcher(
