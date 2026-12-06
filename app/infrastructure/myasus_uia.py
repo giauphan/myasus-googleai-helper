@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from app.domain.models import WorkerRunResult
+from app.infrastructure.webview2_cdp import WebView2CdpClient
 
 PS_TEMPLATE = r'''
 param(
@@ -1642,11 +1643,12 @@ if ($success) { exit 0 } else { exit 1 }
 class PowerShellMyAsusUiDriver:
     """Executes MyASUS UIAutomation flows via Windows PowerShell 5.1."""
 
-    def __init__(self, *, base_dir: str, stop_file: str, logger=None, browser_history=None):
+    def __init__(self, *, base_dir: str, stop_file: str, logger=None, browser_history=None, cdp_port=None):
         self.base_dir = base_dir
         self.stop_file = stop_file
         self.logger = logger
         self.browser_history = browser_history
+        self.cdp = WebView2CdpClient(port=cdp_port) if cdp_port else WebView2CdpClient()
 
     def _log(self, msg: str) -> None:
         if self.logger:
@@ -1731,6 +1733,9 @@ class PowerShellMyAsusUiDriver:
         return rc == 0, acct
 
     def prepare_login_form(self, email_addr: str, password: str = ""):
+        cdp_res = self.cdp.prepare_login_form(email_addr, password)
+        if cdp_res is not None:
+            return cdp_res
         args = ["-prepareLoginOnly", "-targetEmail", email_addr or ""]
         if password:
             args += ["-targetPassword", password]
@@ -1738,11 +1743,17 @@ class PowerShellMyAsusUiDriver:
         return rc == 0, (acct or detail)
 
     def prepare_register_form(self, email_addr: str, password: str):
+        cdp_res = self.cdp.prepare_register_form(email_addr, password)
+        if cdp_res is not None:
+            return cdp_res
         args = ["-prepareRegisterOnly", "-targetEmail", email_addr or "", "-targetPassword", password or ""]
         rc, acct, detail = self._run_helper_cmd(args, timeout=55)
         return rc == 0, (acct or detail)
 
     def fill_otp_code(self, code: str) -> bool:
+        cdp_ok = self.cdp.fill_otp_code(code)
+        if cdp_ok is not None:
+            return cdp_ok
         rc, _, _ = self._run_helper_cmd(["-fillOtpOnly", "-otpCode", code or ""])
         return rc == 0
 
