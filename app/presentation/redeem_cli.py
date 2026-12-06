@@ -9,7 +9,7 @@ import time
 
 from app.application.account_usecases import AccountSwitcher, create_account_interactive
 from app.application.redeem_usecases import RedeemBatchService
-from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus
+from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus, MIN_CLAIM_OFFER_RETRIES
 from app.domain.policies import resolve_model_sub
 from app.infrastructure.browser_history import BrowserHistoryOfferFinder
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
@@ -178,7 +178,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--force-retry", "--force", dest="force_retry", action="store_true", help="忽略冷却时间和历史失败缓存，强制重试")
     ap.add_argument("--wait-hours", type=float, default=24.0, help="遇到 24h 提示时记录的等待小时数（默认 24）")
     ap.add_argument("--post-reg-wait", type=float, default=8.0, help="新注册 SN 后等待服务端同步的秒数（默认 8）")
-    ap.add_argument("--transient-retries", type=int, default=2, help="遇到「伺服器發生問題」时单机额外自动重试次数（默认 2）")
+    ap.add_argument("--transient-retries", type=int, default=MIN_CLAIM_OFFER_RETRIES, help="领券失败（如 -99 / 伺服器發生問題 / 超时）时重按 Redeem 次数（最少 2 次，默认 2）")
     ap.add_argument("--transient-delay", type=float, default=8.0, help="遇到「伺服器發生問題」后的冷却秒数（默认 8）")
     ap.add_argument("--device-delay", type=float, default=4.0, help="批量模式下相邻两台实际执行设备之间的间隔秒数（默认 4）")
     ap.add_argument("--sub", choices=["all", "pro", "plus"], default="all", help="批量模式下按订阅档位过滤（all/pro/plus）")
@@ -260,7 +260,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             inject_timeout=a.inject_timeout,
             reload_wait=a.reload_wait,
             post_reg_wait=a.post_reg_wait,
-            transient_retries=a.transient_retries,
+            transient_retries=max(MIN_CLAIM_OFFER_RETRIES, a.transient_retries),
             transient_delay=a.transient_delay,
             wait_hours=a.wait_hours,
             max_per_account=a.max_per_account,
@@ -313,7 +313,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         inject_timeout=a.inject_timeout,
         reload_wait=a.reload_wait,
         post_reg_wait=a.post_reg_wait,
-        transient_retries=a.transient_retries,
+        transient_retries=max(MIN_CLAIM_OFFER_RETRIES, a.transient_retries),
         transient_delay=a.transient_delay,
         device_delay=a.device_delay,
         wait_hours=a.wait_hours,

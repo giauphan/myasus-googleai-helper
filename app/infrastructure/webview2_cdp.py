@@ -239,30 +239,44 @@ class WebView2CdpClient:
             raise RuntimeError(str(exc))
         return (res.get("result") or {}).get("value")
 
-    def has_visible_sso_form(self) -> bool:
-        """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
+    def get_sso_view_state(self) -> str:
+        """Returns 'otp', 'signup', 'login', or '' for any visible ASUS SSO WebView2 page."""
         for t in self.find_asus_sso_targets():
             ws_url = t.get("webSocketDebuggerUrl") or ""
             if not ws_url:
                 continue
             try:
-                vis = self._eval_js(
+                st = self._eval_js(
                     ws_url,
                     """
                     (() => {
-                      if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) return false;
-                      const m = document.querySelector('#txtMail');
+                      if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) return '';
+                      const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 4 || r.height <= 4) return false;
+                        const s = getComputedStyle(el);
+                        return s.visibility !== 'hidden' && s.display !== 'none';
+                      };
+                      if (isVis(document.querySelector('#txtPassword2'))) return 'signup';
+                      if (isVis(document.querySelector('#txtMail')) || isVis(document.querySelector('#txtPassword1'))) return 'login';
                       const txt = document.body ? (document.body.innerText || '') : '';
-                      return !!(m || /登入帳號|馬上加入|驗證碼|認證碼|verification code/i.test(txt));
+                      if (/驗證碼|認證碼|验证码|认证码|verification code/i.test(txt)) return 'otp';
+                      if (/登入帳號|馬上加入/i.test(txt)) return 'login';
+                      return '';
                     })()
                     """,
                     timeout=2.5,
                 )
-                if vis:
-                    return True
+                if st in ("otp", "signup", "login"):
+                    return st
             except Exception:
                 continue
-        return False
+        return ""
+
+    def has_visible_sso_form(self) -> bool:
+        """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
+        return bool(self.get_sso_view_state())
 
     def prepare_login_form(self, email_addr: str, password: str = "") -> Optional[Tuple[bool, str]]:
         """Waits for Login WebView2 to finish loading, fills fields, and verifies readback."""
@@ -386,11 +400,61 @@ class WebView2CdpClient:
             await sleep(350);
           }}
 
-          const btn = Array.from(document.querySelectorAll('button, a')).find(e => /^(登入|Login|Sign in)$/i.test((e.textContent || '').trim()));
+          const isVis = (el) => {{
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 8 || r.height <= 8) return false;
+            const st = getComputedStyle(el);
+            return st.visibility !== 'hidden' && st.display !== 'none';
+          }};
+          const triggerClick = (el) => {{
+            if (!el) return false;
+            el.scrollIntoView({{ block: 'center' }});
+            el.focus();
+            for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
+              el.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
+            }}
+            el.click();
+            return true;
+          }};
+          const pwAnchor = document.querySelector('#txtPassword1');
+          const pwRect = pwAnchor ? pwAnchor.getBoundingClientRect() : null;
+          const btn = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {{
+            if (!isVis(e) || e.disabled) return false;
+            const t = ((e.textContent || e.value || '')).trim();
+            if (/Google|Facebook|Apple|Microsoft|LINE|WeChat|微博|一次性|忘記|Forgot|立即註冊|馬上加入|Sign\s*up|Register/i.test(t)) return false;
+            if (!/^(登入|登\s*入|登录|登\s*录|Login|Log\s*in|Sign\s*in|下一步|Next|Continue)$/i.test(t) &&
+                !/^(btnLogin|btnSignIn|btnSubmit|loginBtn|submitBtn)$/i.test(e.id || '')) return false;
+            if (pwRect && pwRect.height > 2) {{
+              const br = e.getBoundingClientRect();
+              if (br.bottom < pwRect.top - 8) return false;
+            }}
+            return true;
+          }});
+          let clicked = false;
           if (btn) btn.scrollIntoView({{ block: 'center' }});
+          if (mVerified && pVerified && expPw) {{
+            await sleep(180);
+            if (btn && !btn.disabled) {{
+              clicked = triggerClick(btn);
+              await sleep(450);
+            }}
+            const pwStill = document.querySelector('#txtPassword1');
+            const hasCaptcha = Array.from(document.querySelectorAll('iframe')).some(f => isVis(f) && /recaptcha|captcha/i.test(f.src || ''));
+            if (isVis(pwStill) && !pwStill.disabled && !hasCaptcha) {{
+              const frm = pwStill.closest('form');
+              if (frm && typeof frm.requestSubmit === 'function') {{
+                try {{ frm.requestSubmit(); clicked = true; }} catch (_) {{}}
+              }} else if (pwStill) {{
+                pwStill.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+                pwStill.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+                clicked = true;
+              }}
+            }}
+          }}
           return {{
-            ok: mVerified && pVerified,
-            detail: `cdp verified mail=${{mVerified}} pw=${{pVerified}} remember=${{rVerified}}`,
+            ok: mVerified && pVerified && (!expPw || clicked),
+            detail: `cdp verified mail=${{mVerified}} pw=${{pVerified}} remember=${{rVerified}} btn=${{!!btn}} clicked=${{clicked}}`,
           }};
         }})()
         """
@@ -594,7 +658,7 @@ class WebView2CdpClient:
         return None
 
     def fill_otp_code(self, code: str) -> Optional[bool]:
-        """Fills single or 6-box OTP input via CDP in the background. Returns None if CDP isn't available."""
+        """Fills single or 6-box OTP input and submits via CDP in the background. Returns None if CDP isn't available."""
         if not code or not self.is_available():
             return None
         for _ in range(6):
@@ -602,7 +666,8 @@ class WebView2CdpClient:
             for t in cands:
                 ws_url = t["webSocketDebuggerUrl"]
                 js = f"""
-                (() => {{
+                (async () => {{
+                  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
                   const code = {json.dumps(code)};
                   const isVis = (el) => {{
                     if (!el) return false;
@@ -611,6 +676,16 @@ class WebView2CdpClient:
                     const st = getComputedStyle(el);
                     return st.visibility !== 'hidden' && st.display !== 'none';
                   }};
+                  const triggerClick = (el) => {{
+                    if (!el) return false;
+                    el.scrollIntoView({{ block: 'center' }});
+                    el.focus();
+                    for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
+                      el.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
+                    }}
+                    el.click();
+                    return true;
+                  }};
                   if (isVis(document.querySelector('#txtMail')) || isVis(document.querySelector('#txtPassword1'))) {{
                     return 'not_otp_view';
                   }}
@@ -618,9 +693,9 @@ class WebView2CdpClient:
                     el.focus();
                     const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
                     if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                    el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
                     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                    el.dispatchEvent(new Event('keyup', {{ bubbles: true }}));
+                    el.dispatchEvent(new KeyboardEvent('keyup', {{ key: (v || '').slice(-1), bubbles: true }}));
                   }};
                   const inputs = Array.from(document.querySelectorAll('input')).filter(el => {{
                     if (el.disabled || el.readOnly) return false;
@@ -632,21 +707,62 @@ class WebView2CdpClient:
                     return isVis(el);
                   }});
                   if (!inputs.length) return 'empty';
+                  let anchorOtp = null;
                   if (inputs.length >= code.length && inputs.slice(0, code.length).every(el => el.maxLength === 1)) {{
                     for (let i = 0; i < code.length; i++) setNative(inputs[i], code[i]);
-                    inputs[code.length - 1].dispatchEvent(new Event('blur', {{ bubbles: true }}));
-                    return 'filled';
+                    anchorOtp = inputs[code.length - 1];
+                    anchorOtp.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+                  }} else {{
+                    anchorOtp = inputs.find(el => /驗證|認證|验证|认证|otp|code|verif/i.test(
+                      (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')
+                    )) || inputs[0];
+                    setNative(anchorOtp, code);
+                    anchorOtp.dispatchEvent(new Event('blur', {{ bubbles: true }}));
                   }}
-                  const target = inputs.find(el => /驗證|認證|验证|认证|otp|code|verif/i.test(
-                    (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')
-                  )) || inputs[0];
-                  setNative(target, code);
-                  target.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+
+                  await sleep(300);
+                  if (!isVis(anchorOtp)) return 'filled';
+
+                  const otpRect = anchorOtp.getBoundingClientRect();
+                  let submitBtn = null;
+                  for (let poll = 0; poll < 5; poll++) {{
+                    if (!isVis(anchorOtp)) return 'filled';
+                    submitBtn = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {{
+                      if (!isVis(e) || e.disabled) return false;
+                      const t = ((e.textContent || e.value || '')).trim();
+                      if (/重新|重發|傳送|再寄|resend|send\s*again|返回|上一步|取消|back|cancel|變更|change|其他|another|忘記|forgot/i.test(t)) return false;
+                      const idOk = /^(btnSubmit|btnVerify|btnConfirm|btnNext|btnLogin|submitBtn|verifyBtn)$/i.test(e.id || '');
+                      const txtOk = /^(送出|驗證|验证|確認|确认|確定|确定|提交|下一步|登入|登录|完成|繼續|继续|submit|verify|confirm|continue|next|login|log\s*in|sign\s*in|ok|done)$/i.test(t);
+                      if (!idOk && !txtOk) return false;
+                      if (otpRect.height > 2) {{
+                        const br = e.getBoundingClientRect();
+                        if (br.bottom < otpRect.top - 12) return false;
+                      }}
+                      return true;
+                    }});
+                    if (submitBtn) break;
+                    await sleep(200);
+                  }}
+
+                  if (submitBtn) {{
+                    triggerClick(submitBtn);
+                    await sleep(450);
+                  }}
+                  if (isVis(anchorOtp) && !anchorOtp.disabled) {{
+                    const frm = anchorOtp.closest('form');
+                    if (frm && typeof frm.requestSubmit === 'function') {{
+                      try {{ frm.requestSubmit(); }} catch (_) {{}}
+                    }} else {{
+                      anchorOtp.focus();
+                      anchorOtp.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+                      anchorOtp.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+                    }}
+                  }}
                   return 'filled';
                 }})()
                 """
                 try:
-                    res = self._eval_js(ws_url, js, timeout=6.0)
+                    res = self._eval_js(ws_url, js, timeout=10.0)
                 except CdpConnectionError:
                     return None
                 except Exception:

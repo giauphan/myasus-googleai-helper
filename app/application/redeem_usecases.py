@@ -13,7 +13,7 @@ from app.application.ports import (
     ReportOutputPort,
     StateStorePort,
 )
-from app.domain.models import BatchOptions, DeviceEntry
+from app.domain.models import BatchOptions, DeviceEntry, MIN_CLAIM_OFFER_RETRIES
 from app.domain.policies import evaluate_device_eligibility, normalize_email, resolve_model_sub
 
 
@@ -90,6 +90,7 @@ class RedeemBatchService:
                     sn, model_override or model or "-"))
                 return 4, "", active_account
 
+        effective_claim_retries = max(MIN_CLAIM_OFFER_RETRIES, int(opts.transient_retries or 0))
         res = self.ui.run_redeem_attempt(
             cn=cn,
             sn=sn,
@@ -102,7 +103,7 @@ class RedeemBatchService:
             reload_wait=opts.reload_wait,
             skip_registration=skip_reg,
             post_reg_wait=opts.post_reg_wait,
-            transient_retries=opts.transient_retries,
+            transient_retries=effective_claim_retries,
             transient_delay=opts.transient_delay,
         )
         resolved_acc = normalize_email(res.current_account or active_account)
@@ -142,7 +143,7 @@ class RedeemBatchService:
                 message=res.message,
                 account=rec_acc,
             )
-            if rec_acc and any(ev in ev_set for ev in ("REGISTERED_NEW", "REGISTERED_OK", "REDEEMED", "WAIT_24H", "INVALID_CN")):
+            if rec_acc and any(ev in ev_set for ev in ("REGISTERED_NEW", "REGISTERED_OK", "REDEEMED", "WAIT_24H", "INVALID_CN", "TRANSIENT_ERR")):
                 limit = None if rec_acc in self.account_store.accounts else max(1, opts.max_per_account)
                 self.account_store.add_or_update(rec_acc, max_devices=limit)
                 self.account_store.bind_device(rec_acc, sn)

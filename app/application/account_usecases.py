@@ -132,7 +132,7 @@ def create_account_interactive(
     copied = clipboard.copy(code)
     tags = []
     if filled_ui:
-        tags.append("da tu dien vao o OTP")
+        tags.append("da tu dien & submit OTP")
     if copied:
         tags.append("da copy vao clipboard")
     tag_str = (" [" + ", ".join(tags) + "]") if tags else ""
@@ -178,6 +178,17 @@ class AccountSwitcher:
         self.default_password = (default_password or "").strip()
         self.managed_domain = (managed_domain or "").strip().lstrip("@").lower()
         self._skipped_owners = set()
+        self._delivered_otps = set()
+
+    def _probe_account_and_sso(self) -> Tuple[str, str]:
+        probe_fn = getattr(self.ui, "probe_sso_state", None)
+        if callable(probe_fn):
+            try:
+                acct, sso_state = probe_fn()
+                return normalize_email(acct), (sso_state or "none")
+            except Exception:
+                pass
+        return normalize_email(self.ui.probe_current_account()), "none"
 
     def _snapshot_otp_cursor(self) -> Optional[int]:
         if self.otp_client is None:
@@ -188,6 +199,8 @@ class AccountSwitcher:
             return None
 
     def _deliver_login_otp(self, target_email: str, code: str, subj: str) -> None:
+        norm_target = normalize_email(target_email)
+        self._delivered_otps.add((norm_target, code))
         filled = False
         try:
             filled = self.ui.fill_otp_code(code)
@@ -196,12 +209,12 @@ class AccountSwitcher:
         copied = self.clipboard.copy(code)
         tags = []
         if filled:
-            tags.append("da tu dien vao o OTP")
+            tags.append("da tu dien & submit OTP")
         if copied:
             tags.append("da copy vao clipboard")
         tag_str = (" [" + ", ".join(tags) + "]") if tags else ""
         self.prompter.print_line(
-            "\n[OTP LOGIN] Ma OTP cho %s: %s%s (subject=%s) -> hoan tat tren MyASUS roi nhan [Enter]:"
+            "\n[OTP LOGIN] Ma OTP cho %s: %s%s (subject=%s) -> dang cho MyASUS hoan tat dang nhap (hoac nhan [Enter]):"
             % (target_email, code, tag_str, subj)
         )
 
@@ -232,6 +245,7 @@ class AccountSwitcher:
             return self.prompter.prompt(prompt_text)
 
         stop_ev = threading.Event()
+        norm_target = normalize_email(target_email)
 
         def _watcher():
             if stop_ev.wait(1.2):
@@ -249,14 +263,18 @@ class AccountSwitcher:
                     return
                 if stop_ev.is_set():
                     return
-                if code:
+                if code and (norm_target, code) not in self._delivered_otps:
                     self._deliver_login_otp(target_email, code, subj)
                     return
-                elapsed += 4.0
+                if code:
+                    if stop_ev.wait(2.5):
+                        return
+                    elapsed += 2.5
+                else:
+                    elapsed += 4.0
 
         t = threading.Thread(target=_watcher, name="login-otp-watcher", daemon=True)
         t.start()
-        norm_target = normalize_email(target_email)
         p_until = getattr(self.prompter, "prompt_until", None)
         try:
             if callable(p_until):
@@ -265,40 +283,58 @@ class AccountSwitcher:
         finally:
             stop_ev.set()
 
-    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 2.5) -> str:
-        """Silently check whether login already completed without disturbing an open Login/OTP form."""
+    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 12.0) -> str:
+        """Wait for clicked Login to complete redirect, or auto-fill & submit Gmail OTP if challenged."""
         norm_target = normalize_email(target_email)
-        cur0 = normalize_email(self.ui.probe_current_account())
-        if cur0 == norm_target:
-            return cur0
         if not self.ui.is_running():
             return ""
-        deadline = time.time() + max(2.0, float(max_wait_sec))
+        started_at = time.time()
+        cur0, sso_state = self._probe_account_and_sso()
+        if cur0 == norm_target:
+            return cur0
+
+        deadline = started_at + max(8.0, float(max_wait_sec))
         otp_delivered = False
+        extended_for_otp = False
+
         while time.time() < deadline:
+            if sso_state == "otp" and self.otp_client is not None and otp_cursor is not None and not extended_for_otp:
+                extended_for_otp = True
+                deadline = max(deadline, time.time() + min(60.0, self.otp_timeout_sec))
+                self.logger.log("MyASUS yeu cau OTP dang nhap cho '%s' -> dang tu dong doi ma OTP tu Gmail..." % norm_target)
+
             if self.otp_client is not None and otp_cursor is not None and not otp_delivered:
                 try:
                     code, _subj, _ = self.otp_client.wait_for_otp(
                         target_to=norm_target,
-                        timeout_sec=2.5,
-                        poll_interval=1.2,
+                        timeout_sec=3.5,
+                        poll_interval=1.5,
                         min_uid=otp_cursor,
                     )
                 except Exception:
                     code = ""
-                if code:
+                if code and (norm_target, code) not in self._delivered_otps:
                     otp_delivered = True
+                    self._delivered_otps.add((norm_target, code))
+                    filled = False
                     try:
-                        self.ui.fill_otp_code(code)
+                        filled = self.ui.fill_otp_code(code)
                     except Exception:
-                        pass
+                        filled = False
                     self.clipboard.copy(code)
-                    self.logger.log("Da tu dong lay & dien OTP dang nhap cho '%s'." % norm_target)
+                    self.logger.log(
+                        "Da tu dong lay%s OTP (%s) cho '%s'."
+                        % (", dien & submit" if filled else " & copy", code, norm_target)
+                    )
+                    deadline = max(deadline, time.time() + 15.0)
             else:
                 time.sleep(1.5)
-            cur_now = normalize_email(self.ui.probe_current_account())
+
+            cur_now, sso_state = self._probe_account_and_sso()
             if cur_now == norm_target:
                 return cur_now
+            if not otp_delivered and sso_state == "login" and (time.time() - started_at) >= 7.5:
+                break
         return ""
 
     def _resolve_password(self, email_addr: str) -> str:
@@ -441,7 +477,13 @@ class AccountSwitcher:
                 otp_cursor = self._snapshot_otp_cursor()
                 ok_fill, det = self.ui.prepare_login_form(owner, pw)
                 self.prompter.print_line("[OK] Da luu password cho %s va %s (%s)." % (
-                    owner, "tu dien vao MyASUS" if ok_fill else "copy vao clipboard", det or "OK"))
+                    owner, "tu dien & bam 登入 tren MyASUS" if ok_fill else "copy vao clipboard", det or "OK"))
+                if ok_fill:
+                    auto_after_pw = self._auto_wait_login_when_pw_known(owner, otp_cursor)
+                    if auto_after_pw == owner:
+                        self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
+                        self._touch_account(owner, max_per_account)
+                        return owner, True
                 continue
             cur2 = normalize_email(self.ui.probe_current_account())
             if cur2 == owner or low_ans == "force":

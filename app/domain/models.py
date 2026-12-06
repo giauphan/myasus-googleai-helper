@@ -6,6 +6,7 @@ from typing import Dict, List, Optional
 
 DEFAULT_WAIT_HOURS = 24.0
 DEFAULT_MAX_DEVICES = 2
+MIN_CLAIM_OFFER_RETRIES = 2
 
 
 class DeviceStatus:
@@ -83,7 +84,7 @@ class BatchOptions:
     inject_timeout: float = 120.0
     reload_wait: int = 12
     post_reg_wait: float = 8.0
-    transient_retries: int = 2
+    transient_retries: int = MIN_CLAIM_OFFER_RETRIES
     transient_delay: float = 8.0
     device_delay: float = 4.0
     wait_hours: float = DEFAULT_WAIT_HOURS

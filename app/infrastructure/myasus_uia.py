@@ -63,7 +63,8 @@ public static class WinClick {
 $AE = [System.Windows.Automation.AutomationElement]
 $TW = [System.Windows.Automation.TreeWalker]::ControlViewWalker
 $SUCCESS_PAT = 'successful|Success!|Success |Redeem code|redeem code|Congratulations|Open Google|Redemption complete|兌換成功|兑换成功'
-$FAIL_PAT    = 'Redemption failed|backend|Error message|Please try again|cannot find this registered product|not registered|伺服器發生問題|伺服器发生问题|無法兌換|无法兑换|錯誤訊息|错误讯息|稍後重試|稍后重试|已兌換|已兑换|已領取|已领取|發生錯誤|发生错误'
+$FAIL_PAT    = 'Redemption failed|backend|Error message|Error\s*code|Please try again|cannot find this registered product|not registered|does not have this registered product|並無此註冊產品|并无此注册产品|無此註冊產品|无此注册产品|(?<![A-Za-z0-9])-99(?![0-9])|錯誤代碼|错误代码|兌換失敗|兑换失败|伺服器發生問題|伺服器发生问题|無法兌換|无法兑换|錯誤訊息|错误讯息|稍後重試|稍后重试|已兌換|已兑换|已領取|已领取|發生錯誤|发生错误'
+$POPUP_ERR_PAT = '(?<![A-Za-z0-9])-99(?![0-9])|錯誤代碼|错误代码|Error\s*code|錯誤訊息|错误讯息|Redemption failed|兌換失敗|兑换失败|伺服器發生問題|伺服器发生问题|experiencing an issue on the backend'
 
 function Log([string]$m) {
   [Console]::Out.WriteLine(('[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $m))
@@ -1015,6 +1016,165 @@ function Ensure-WebAgreements($w) {
   return ($okAll -or ($ok1 -and $ok2))
 }
 
+function Find-SsoSubmitButton($w, $anchorEl, [string]$exactPat, [string]$idPat = '', [string]$extraExcludePat = '') {
+  if (-not $w) { return $null }
+  $baseExclude = '尋找ASUS網頁|Search ASUS|Google|Facebook|Apple|Microsoft|LINE|WeChat|微博|一次性|忘記密碼|Forgot|立即註冊|馬上加入|Sign\s*up|Register|重新|重發|傳送|再寄|Resend|Send\s*again|返回|上一步|取消|Back|Cancel|變更|其他方式|another'
+  $excludePat = if ($extraExcludePat) { "$baseExclude|$extraExcludePat" } else { $baseExclude }
+
+  $hasAnchor = $false
+  $aTop = 0.0; $aBottom = 0.0; $aLeft = 0.0; $aRight = 0.0
+  if ($anchorEl) {
+    try {
+      $ar = $anchorEl.Current.BoundingRectangle
+      if ($ar.Width -gt 2 -and $ar.Height -gt 2 -and (-not [double]::IsInfinity($ar.Left)) -and (-not [double]::IsNaN($ar.Left))) {
+        $hasAnchor = $true
+        $aTop = [double]$ar.Top
+        $aBottom = [double]$ar.Bottom
+        $aLeft = [double]$ar.Left
+        $aRight = [double]$ar.Right
+      }
+    } catch {}
+  }
+
+  $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+  $bestEl = $null
+  $bestScore = -999999.0
+  for ($i = 0; $i -lt $all.Count; $i++) {
+    $el = $all.Item($i)
+    $aid = ''; $nm = ''; $ctId = 0; $enabled = $true
+    try {
+      $aid = [string]$el.Current.AutomationId
+      $nm = [string]$el.Current.Name
+      $ctId = [int]$el.Current.ControlType.Id
+      $enabled = [bool]$el.Current.IsEnabled
+    } catch { continue }
+    if (-not $enabled) { continue }
+    if ($ctId -eq [System.Windows.Automation.ControlType]::Edit.Id -or
+        $ctId -eq [System.Windows.Automation.ControlType]::CheckBox.Id -or
+        $ctId -eq [System.Windows.Automation.ControlType]::Document.Id -or
+        $ctId -eq [System.Windows.Automation.ControlType]::Window.Id -or
+        $ctId -eq [System.Windows.Automation.ControlType]::Pane.Id) { continue }
+
+    $trimNm = if ($nm) { $nm.Trim() } else { '' }
+    if ($trimNm -and ($trimNm -match $excludePat)) { continue }
+
+    $idMatched = ($idPat -and $aid -and ($aid -match $idPat))
+    $nmMatched = ($exactPat -and $trimNm -and ($trimNm -match $exactPat))
+    if ((-not $idMatched) -and (-not $nmMatched)) { continue }
+
+    $r = $null
+    try { $r = $el.Current.BoundingRectangle } catch { $r = $null }
+    if (-not $r -or $r.Width -le 12 -or $r.Height -le 12 -or [double]::IsInfinity($r.Left) -or [double]::IsNaN($r.Left)) {
+      try {
+        $pEl = $TW.GetParent($el)
+        if ($pEl) { $r = $pEl.Current.BoundingRectangle }
+      } catch { $r = $null }
+    }
+    if (-not $r -or $r.Width -le 12 -or $r.Height -le 12 -or [double]::IsInfinity($r.Left) -or [double]::IsNaN($r.Left)) { continue }
+
+    if ($hasAnchor) {
+      # Reject headers/titles/nav items located above the input field
+      if ($r.Bottom -lt ($aTop - 8)) { continue }
+      # Reject left navigation sidebar items when SSO pane is to the right
+      if ($aLeft -gt 200 -and $r.Right -lt ($aLeft - 80)) { continue }
+    }
+
+    $score = 0.0
+    if ($idMatched) { $score += 400.0 }
+    if ($ctId -eq [System.Windows.Automation.ControlType]::Button.Id) {
+      $score += 300.0
+    } elseif ($ctId -eq [System.Windows.Automation.ControlType]::Hyperlink.Id) {
+      $score += 260.0
+    } elseif ($ctId -eq [System.Windows.Automation.ControlType]::Custom.Id -or $ctId -eq [System.Windows.Automation.ControlType]::Group.Id) {
+      $score += 120.0
+    } else {
+      $score += 40.0
+    }
+    try {
+      $null = $el.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+      $score += 80.0
+    } catch {}
+
+    if ($hasAnchor) {
+      if ($r.Top -ge ($aBottom - 12)) { $score += 200.0 }
+      $vDist = [Math]::Abs($r.Top - $aBottom)
+      $score -= [Math]::Min(180.0, ($vDist * 0.35))
+      if ($r.Right -gt ($aLeft - 60) -and $r.Left -lt ($aRight + 60)) { $score += 120.0 }
+    }
+
+    if ($score -gt $bestScore) {
+      $bestScore = $score
+      $bestEl = $el
+    }
+  }
+  return $bestEl
+}
+
+function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '') {
+  $clicked = $false
+  if ($w -and $btn) {
+    Scroll-WebIntoView $btn
+    Start-Sleep -Milliseconds 180
+    $targetClickEl = $btn
+    try {
+      $br = $btn.Current.BoundingRectangle
+      if ($br.Width -le 4 -or $br.Height -le 4) {
+        $pBtn = $TW.GetParent($btn)
+        if ($pBtn) { $targetClickEl = $pBtn }
+      }
+    } catch {}
+    if (Click-WebElement $w $targetClickEl) {
+      $clicked = $true
+    } else {
+      try {
+        $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $clicked = $true
+      } catch {}
+    }
+  }
+
+  Start-Sleep -Milliseconds 650
+  $stillOnInput = ($watchEditEl -and (Is-Visible $watchEditEl))
+  if ($stillOnInput) {
+    try { if (-not $watchEditEl.Current.IsEnabled) { $stillOnInput = $false } } catch { $stillOnInput = $false }
+  }
+  $blockedByPrompt = $false
+  if ($stillOnInput -and $stopTextPat -and $w) {
+    $curTxt = (Names $w) -join ' | '
+    if ($curTxt -match $stopTextPat) { $blockedByPrompt = $true }
+  }
+
+  if ($stillOnInput -and (-not $blockedByPrompt)) {
+    if ($btn) {
+      try {
+        $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        $clicked = $true
+        Start-Sleep -Milliseconds 500
+      } catch {}
+    }
+    $stillAfterInvoke = ($watchEditEl -and (Is-Visible $watchEditEl))
+    if ($stillAfterInvoke -and $stopTextPat -and $w) {
+      $curTxt2 = (Names $w) -join ' | '
+      if ($curTxt2 -match $stopTextPat) { $stillAfterInvoke = $false }
+    }
+    if ($stillAfterInvoke -and $watchEditEl) {
+      try {
+        $hwnd = Get-WindowHwnd $w
+        if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 60 }
+        try { $watchEditEl.SetFocus() } catch { Click-WebElement $w $watchEditEl | Out-Null }
+        Start-Sleep -Milliseconds 80
+        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+        $clicked = $true
+        Start-Sleep -Milliseconds 450
+      } catch {}
+    }
+  }
+
+  $wPost = Get-Win
+  if ($wPost) { Dismiss-RememberAsusIdPopup $wPost | Out-Null }
+  return $clicked
+}
+
 function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
   $w = Open-SsoLoginScreen (Get-Win)
   $lastLoginSwitch = [DateTime]::MinValue
@@ -1060,76 +1220,33 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
         }
         $mOk = $false
       }
-      if (-not ([System.Management.Automation.PSTypeName]'Win32Mouse').Type) {
-        Add-Type -TypeDefinition @"
-using System;
-using System.Runtime.InteropServices;
-public class Win32Mouse {
-    [DllImport("user32.dll")]
-    public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);
-    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
-    public const uint MOUSEEVENTF_LEFTUP   = 0x0004;
-}
-"@
-      }
 
-      $loginBtn = Find-WebElement $w '' '登入|Login|Sign in' $null $false
-      if (-not $loginBtn) {
-        $loginBtn = Find-WebElement $w 'btnLogin|btnSignIn|btnSubmit|submit' '' $null $false
+      $loginBtn = $null
+      for ($bTry = 0; $bTry -lt 4; $bTry++) {
+        $loginBtn = Find-SsoSubmitButton $w $pwBox '^(登入|登\s*入|登录|登\s*录|Login|Log\s*in|Sign\s*in|下一步|Next|Continue)$' '^(btnLogin|btnSignIn|btnSubmit|loginBtn|submitBtn)$'
+        if ($loginBtn) { break }
+        Start-Sleep -Milliseconds 220
       }
 
       $clicked = $false
-      if ($loginBtn -and $mOk -and $pOk) {
+      $hasPw = [bool]($pw -and $pw.Length -gt 0)
+      if ($hasPw -and $mOk -and $pOk) {
+        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox '密碼錯誤|帳號或密碼|驗證碼|認證碼|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha'
+      } elseif ($loginBtn) {
         Scroll-WebIntoView $loginBtn
-        Start-Sleep -Milliseconds 250
-
-        # 1. Try UIA InvokePattern first
-        try {
-          $invoke = $loginBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-          $invoke.Invoke()
-          $clicked = $true
-        } catch {}
-
-        # 2. Physical center-coordinate mouse click (reliable for WebView2 buttons)
-        if (-not $clicked) {
-          try {
-            $rect = $loginBtn.Current.BoundingRectangle
-            if ($rect.Width -le 0 -or $rect.Height -le 0) {
-              $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
-              $parent = $walker.GetParent($loginBtn)
-              if ($parent) { $rect = $parent.Current.BoundingRectangle }
-            }
-
-            if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
-              $cx = [int]($rect.Left + ($rect.Width / 2))
-              $cy = [int]($rect.Top + ($rect.Height / 2))
-              [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($cx, $cy)
-              Start-Sleep -Milliseconds 80
-              [Win32Mouse]::mouse_event([Win32Mouse]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-              Start-Sleep -Milliseconds 40
-              [Win32Mouse]::mouse_event([Win32Mouse]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-              $clicked = $true
-            }
-          } catch {}
-        }
-
-        # 3. Last-resort fallback: focus and send Enter
-        if (-not $clicked) {
-          try {
-            $loginBtn.SetFocus()
-            Start-Sleep -Milliseconds 80
-            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-            $clicked = $true
-          } catch {}
-        }
       }
 
       $winName = ''
+      $btnName = ''
       try { $winName = $w.Current.Name } catch {}
-      $detail = ('win={0} mail={1} pw={2} remember={3} btn={4} clicked={5}' -f $winName, $mOk, $pOk, $rOk, [bool]$loginBtn, $clicked)
+      if ($loginBtn) { try { $btnName = ($loginBtn.Current.Name + '').Trim() } catch {} }
+      $detail = ('win={0} mail={1} pw={2} remember={3} btn={4}({5}) clicked={6}' -f $winName, $mOk, $pOk, $rOk, [bool]$loginBtn, $btnName, $clicked)
       Log ('UI_DETAIL=' + $detail)
       Log ('prepare_login: ' + $detail)
-      return ($mOk -and $pOk -and $clicked)
+      if ($hasPw) {
+        return ($mOk -and $pOk -and $clicked)
+      }
+      return $mOk
     }
     Start-Sleep -Milliseconds 400
   }
@@ -1220,6 +1337,29 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
   return $false
 }
 
+function Submit-OtpFormAfterFill($w, $anchorEdit) {
+  if (-not $w) { return $false }
+  try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+  Start-Sleep -Milliseconds 280
+  if ($anchorEdit -and (-not (Is-Visible $anchorEdit))) {
+    $wPost0 = Get-Win
+    if ($wPost0) { Dismiss-RememberAsusIdPopup $wPost0 | Out-Null }
+    return $true
+  }
+  $otpBtn = $null
+  for ($bTry = 0; $bTry -lt 6; $bTry++) {
+    if ($anchorEdit -and (-not (Is-Visible $anchorEdit))) { return $true }
+    $otpBtn = Find-SsoSubmitButton $w $anchorEdit '^(送出|驗證|验证|確認|确认|確定|确定|提交|下一步|登入|登录|完成|繼續|继续|Submit|Verify|Confirm|Continue|Next|Login|Log\s*in|Sign\s*in|OK|Done)$' '^(btnSubmit|btnVerify|btnConfirm|btnNext|btnLogin|submitBtn|verifyBtn|SubmitBtn)$'
+    if ($otpBtn) { break }
+    Start-Sleep -Milliseconds 220
+  }
+  $subOk = Invoke-SsoSubmitButton $w $otpBtn $anchorEdit '驗證碼錯誤|認證碼錯誤|验证码错误|认证码错误|無效|過期|invalid|incorrect|expired|wrong|reCAPTCHA|機器人|captcha'
+  Start-Sleep -Milliseconds 600
+  $wPost = Get-Win
+  if ($wPost) { Dismiss-RememberAsusIdPopup $wPost | Out-Null }
+  return $subOk
+}
+
 function Fill-OtpCodeBox([string]$code) {
   if (-not $code) { return $false }
   $ec = New-Object System.Windows.Automation.PropertyCondition($AE::ControlTypeProperty, [System.Windows.Automation.ControlType]::Edit)
@@ -1229,7 +1369,8 @@ function Fill-OtpCodeBox([string]$code) {
       $otpEd = Find-SsoField $cand '' '驗證碼|認證碼|验证码|认证码|OTP|verification|code'
       if ($otpEd -and (Is-Visible $otpEd)) {
         $okOtp = Set-WebEditText $cand $otpEd $code $false
-        Log ('fill_otp: ok=' + $okOtp)
+        $subOtp = if ($okOtp) { Submit-OtpFormAfterFill $cand $otpEd } else { $false }
+        Log ('fill_otp: ok={0} submitted={1}' -f $okOtp, $subOtp)
         return $okOtp
       }
       $edits = $cand.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
@@ -1254,12 +1395,15 @@ function Fill-OtpCodeBox([string]$code) {
           $ch = [string]$code[$idx]
           if (-not (Set-WebEditText $cand $validEdits[$idx] $ch $false)) { $allFilled = $false }
         }
-        Log ('fill_otp_split: ok=' + $allFilled)
+        $lastEd = $validEdits[$code.Length - 1]
+        $subSplit = if ($allFilled) { Submit-OtpFormAfterFill $cand $lastEd } else { $false }
+        Log ('fill_otp_split: ok={0} submitted={1}' -f $allFilled, $subSplit)
         return $allFilled
       }
       if ($validEdits.Count -gt 0) {
         $okOtp2 = Set-WebEditText $cand $validEdits[0] $code $false
-        Log ('fill_otp: ok=' + $okOtp2)
+        $subOtp2 = if ($okOtp2) { Submit-OtpFormAfterFill $cand $validEdits[0] } else { $false }
+        Log ('fill_otp: ok={0} submitted={1}' -f $okOtp2, $subOtp2)
         return $okOtp2
       }
     }
@@ -1479,13 +1623,26 @@ if ($probeAccountOnly) {
   $wRaw = Get-Win
   if ($wRaw) {
     $wRaw = Dismiss-RememberAsusIdPopup $wRaw
-    if ((Find-ActiveSsoWindow 'txtMail') -or (Find-WebElement $wRaw '' '登入帳號|忘記密碼|立即註冊|馬上加入|驗證碼|認證碼' $null $false)) {
+    $hasLoginInputs = [bool](Find-ActiveSsoWindow 'txtMail')
+    if (-not $hasLoginInputs) {
+      foreach ($candOtp in (Find-SsoCandidateWindows)) {
+        if ((By-VisibleId $candOtp 'txtMail') -or (By-VisibleId $candOtp 'txtPassword1')) { continue }
+        if (Find-WebElement $candOtp '' '驗證碼|認證碼|验证码|认证码|verification\s*code|Enter.*code' $null $false) {
+          Log 'UI_DETAIL=sso:otp'
+          Log 'CURRENT_ACCOUNT='
+          exit 0
+        }
+      }
+    }
+    if ($hasLoginInputs -or (Find-WebElement $wRaw '' '登入帳號|忘記密碼|立即註冊|馬上加入' $null $false)) {
+      Log 'UI_DETAIL=sso:login'
       Log 'CURRENT_ACCOUNT='
       exit 0
     }
   }
   $w0 = Ensure-UserCenter $wRaw
   $email0 = Get-CurrentAccountEmail $w0
+  Log 'UI_DETAIL=sso:none'
   Log ('CURRENT_ACCOUNT=' + $email0)
   exit 0
 }
@@ -1512,12 +1669,28 @@ if ($fillOtpOnly) {
 
 Log ('=== worker start cn={0} sn={1} expectedSub={2} forceReload={3} interval={4} submit={5} max={6} dryRun={7} ===' -f $cn, $sn, $expectedSub, $forceReload, $interval, $submitDelay, $maxAttempts, $dryRun)
 
+function Dismiss-ClaimDialogs {
+  $wCur = Get-Win
+  if (-not $wCur) { return }
+  foreach ($cid in @('RegisterTryAgainCancelButton', 'OKBtn', 'CloseButton', 'CancelBtn')) {
+    $b = By-VisibleId $wCur $cid
+    if ($b) {
+      Hit $b
+      Start-Sleep -Milliseconds 250
+      $wCur = Get-Win
+      if (-not $wCur) { break }
+    }
+  }
+}
+
 $infinite = ($maxAttempts -le 0)
 $attempt = 0
 $success = $false
 $reloadedOnce = $false
 $registeredOnCard = $false
-$transientLeft = [Math]::Max(0, $transientRetries)
+$sawTargetOffer = $false
+$claimRetriesTotal = [Math]::Max(2, $transientRetries)
+$transientLeft = $claimRetriesTotal
 
 while ($infinite -or $attempt -lt $maxAttempts) {
   $attempt++
@@ -1526,12 +1699,15 @@ while ($infinite -or $attempt -lt $maxAttempts) {
   $w = Get-Win
   if (-not $w) { Log 'MyASUS window gone; stop'; break }
 
-  $ok = By-VisibleId $w 'OKBtn'
-  if ($ok) {
-    Hit $ok
-    Log 'dismissed leftover dialog'
-    Start-Sleep -Milliseconds 250
-    $w = Get-Win
+  foreach ($leftoverId in @('RegisterTryAgainCancelButton', 'OKBtn', 'CloseButton', 'CancelBtn')) {
+    $leftBtn = By-VisibleId $w $leftoverId
+    if ($leftBtn) {
+      Hit $leftBtn
+      Log ('dismissed leftover dialog ({0})' -f $leftoverId)
+      Start-Sleep -Milliseconds 250
+      $w = Get-Win
+      if (-not $w) { break }
+    }
   }
 
   $found = $null
@@ -1552,6 +1728,22 @@ while ($infinite -or $attempt -lt $maxAttempts) {
     $reason = if ($found) { $found.reason } else { 'no-window' }
     Log ('attempt {0}: target offer not available ({1})' -f $attempt, $reason)
     if ($reason -eq 'sn-not-in-account') { break }
+    if ($sawTargetOffer) {
+      Log 'STATE_EVENT=TRANSIENT_ERR'
+      Log ('STATE_MSG=offer button missing during retry (' + ($reason -replace '[\r\n]+', ' ') + ')')
+      if ($transientLeft -gt 0) {
+        $retryIdx = ($claimRetriesTotal - $transientLeft) + 1
+        $transientLeft--
+        $waitMs = [Math]::Max(2000, [int]($transientDelay * 1000))
+        Log ('offer card disappeared during retry; cooling down {0:0.0}s and retrying ({1}/{2}, {3} left)' -f ($waitMs / 1000.0), $retryIdx, $claimRetriesTotal, $transientLeft)
+        $reloadedOnce = $false
+        $forceReload = $true
+        $attempt--
+        Start-Sleep -Milliseconds $waitMs
+        continue
+      }
+      break
+    }
     if ($reason -match '^no-coupons-on-page$|^right-pane-not-google:|^no-google-coupon$') {
       Log 'STATE_EVENT=NO_OFFER'
       Log ('STATE_MSG=' + ($reason -replace '[\r\n]+', ' '))
@@ -1560,6 +1752,7 @@ while ($infinite -or $attempt -lt $maxAttempts) {
     Start-Sleep -Milliseconds ([int]($interval * 1000))
     continue
   }
+  $sawTargetOffer = $true
   if ($dryRun) { Log ('dry-run: matched RedeemItemButton ({0}), stop' -f $found.reason); break }
 
   $btnName = ''
@@ -1654,10 +1847,17 @@ while ($infinite -or $attempt -lt $maxAttempts) {
   }
   if ($preErr) {
     Log ('attempt {0}: pre-CN dialog error: {1}' -f $attempt, $preErr)
-    if ($preErr -match 'cannot find this registered product|not registered|找不到.*產品|找不到.*产品') {
+    if ($preErr -eq 'SN registration failed') { break }
+    if ($preErr -match 'cannot find this registered product|not registered|does not have this registered product|找不到.*產品|找不到.*产品|並無此註冊產品|并无此注册产品|無此註冊產品|无此注册产品') {
       Log 'STATE_EVENT=OTHER_ACCOUNT'
       Log 'STATE_MSG=SN not registered in this account'
       Log 'SN is not registered in this ASUS account; skipping further attempts for this device'
+      break
+    }
+    if ($preErr -match '24\s*小時|24\s*小时|24\s*hours|活動資格確認中|活动资格确认中') {
+      Log 'STATE_EVENT=WAIT_24H'
+      Log ('STATE_MSG=' + ($preErr -replace '[\r\n]+', ' '))
+      Log '24h eligibility cooldown detected; caching for tomorrow and stopping attempts for this device'
       break
     }
     if ($preErr -match '已兌換|已兑换|已領取|已领取|already\s*redeemed|already\s*claimed') {
@@ -1666,13 +1866,36 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       Log 'Offer already redeemed/claimed; caching redeemed and skipping this device'
       break
     }
-    Start-Sleep -Milliseconds ([int]($interval * 1000))
-    continue
+    $cleanPre = ($preErr -replace '[\r\n]+', ' ').Trim()
+    Log 'STATE_EVENT=TRANSIENT_ERR'
+    Log ('STATE_MSG=' + $cleanPre)
+    Dismiss-ClaimDialogs
+    if ($transientLeft -gt 0) {
+      $retryIdx = ($claimRetriesTotal - $transientLeft) + 1
+      $transientLeft--
+      $waitMs = [Math]::Max(2000, [int]($transientDelay * 1000))
+      Log ('claim offer error before CN ({0}); cooling down {1:0.0}s and retrying Redeem click ({2}/{3}, {4} left)' -f $cleanPre, ($waitMs / 1000.0), $retryIdx, $claimRetriesTotal, $transientLeft)
+      $attempt--
+      Start-Sleep -Milliseconds $waitMs
+      continue
+    }
+    break
   }
   if (-not $edit) {
     Log ('attempt {0}: CN dialog not found' -f $attempt)
-    Start-Sleep -Milliseconds ([int]($interval * 1000))
-    continue
+    Log 'STATE_EVENT=TRANSIENT_ERR'
+    Log 'STATE_MSG=CN dialog not found after Redeem click'
+    Dismiss-ClaimDialogs
+    if ($transientLeft -gt 0) {
+      $retryIdx = ($claimRetriesTotal - $transientLeft) + 1
+      $transientLeft--
+      $waitMs = [Math]::Max(2000, [int]($transientDelay * 1000))
+      Log ('CN dialog not found; cooling down {0:0.0}s and retrying Redeem click ({1}/{2}, {3} left)' -f ($waitMs / 1000.0), $retryIdx, $claimRetriesTotal, $transientLeft)
+      $attempt--
+      Start-Sleep -Milliseconds $waitMs
+      continue
+    }
+    break
   }
 
   $rb = Set-FieldText $edit $cn
@@ -1687,8 +1910,19 @@ while ($infinite -or $attempt -lt $maxAttempts) {
   $send = By-VisibleId $w 'SubmitBtn'
   if (-not $send) {
     Log ('attempt {0}: SubmitBtn not found' -f $attempt)
-    Start-Sleep -Milliseconds ([int]($interval * 1000))
-    continue
+    Log 'STATE_EVENT=TRANSIENT_ERR'
+    Log 'STATE_MSG=SubmitBtn not found on Redeem dialog'
+    Dismiss-ClaimDialogs
+    if ($transientLeft -gt 0) {
+      $retryIdx = ($claimRetriesTotal - $transientLeft) + 1
+      $transientLeft--
+      $waitMs = [Math]::Max(2000, [int]($transientDelay * 1000))
+      Log ('SubmitBtn not found; cooling down {0:0.0}s and retrying Redeem click ({1}/{2}, {3} left)' -f ($waitMs / 1000.0), $retryIdx, $claimRetriesTotal, $transientLeft)
+      $attempt--
+      Start-Sleep -Milliseconds $waitMs
+      continue
+    }
+    break
   }
   $preClip = ''
   try { $preClip = Get-Clipboard -Raw } catch { $preClip = '' }
@@ -1763,13 +1997,51 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       Start-Sleep -Milliseconds 200
       break
     }
+
+    foreach ($cdId in @('CloseButton', 'PrimaryButton')) {
+      $cdBtn = By-VisibleId $w $cdId
+      if ($cdBtn) {
+        $cdMsg = Dialog-Text $w $cdBtn
+        if ($cdMsg -match $SUCCESS_PAT) {
+          $success = $true
+          $result = 'SUCCESS: ' + $cdMsg
+          break
+        }
+        if ($cdMsg -match $FAIL_PAT) {
+          $result = 'failed: ' + $cdMsg
+          Hit $cdBtn
+          Start-Sleep -Milliseconds 200
+          break
+        }
+      }
+    }
+    if ($success -or ($result -match '^failed:')) { break }
+
+    $cancelModal = By-VisibleId $w 'CancelBtn'
+    if ($cancelModal) {
+      $modalTxt = Dialog-Text $w $cancelModal
+      if ($modalTxt -match $POPUP_ERR_PAT) {
+        $result = 'failed: ' + $modalTxt
+        Hit $cancelModal
+        Start-Sleep -Milliseconds 200
+        break
+      }
+    }
     Start-Sleep -Milliseconds 250
   }
   Log ('attempt {0}: {1}' -f $attempt, $result)
 
   if (-not $success) {
+    if ($result -eq 'stopped' -or $result -eq 'process-gone') { break }
     $shortResult = (($result -replace '^failed:\s*', '') -replace '無法兌換。請提供以下錯誤訊息並至 MyASUS 回饋中心 回報此問題。', '' -replace '錯誤訊息：', '' -replace '\|\s*確定\s*$', '' -replace '兌換失敗\s*\|\s*兌換失敗\s*\|?', '' -replace '[\r\n]+', ' ').Trim()
     if (-not $shortResult) { $shortResult = ($result -replace '[\r\n]+', ' ').Trim() }
+    if ($shortResult -eq '-99') { $shortResult = 'Error -99 (Redeem Coupon API failed)' }
+    if ($result -match 'cannot find this registered product|not registered|does not have this registered product|找不到.*產品|找不到.*产品|並無此註冊產品|并无此注册产品|無此註冊產品|无此注册产品') {
+      Log 'STATE_EVENT=OTHER_ACCOUNT'
+      Log 'STATE_MSG=SN not registered in this account'
+      Log 'SN is not registered in this ASUS account; skipping further attempts for this device'
+      break
+    }
     if ($result -match '24\s*小時|24\s*小时|24\s*hours|活動資格確認中|活动资格确认中') {
       Log 'STATE_EVENT=WAIT_24H'
       Log ('STATE_MSG=' + $shortResult)
@@ -1788,18 +2060,19 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       Log 'Offer already redeemed/claimed; caching redeemed and skipping this device'
       break
     }
-    if ($result -match '^failed:') {
-      Log 'STATE_EVENT=TRANSIENT_ERR'
-      Log ('STATE_MSG=' + $shortResult)
-      if (($result -match '伺服器發生問題|伺服器发生问题|experiencing an issue on the backend|Please try again|稍後重試|稍后重试') -and ($transientLeft -gt 0)) {
-        $transientLeft--
-        $waitMs = [Math]::Max(1000, [int]($transientDelay * 1000))
-        Log ('transient server error; cooling down {0:0.0}s and retrying ({1} retry left)' -f ($waitMs / 1000.0), $transientLeft)
-        $attempt--
-        Start-Sleep -Milliseconds $waitMs
-        continue
-      }
+    Log 'STATE_EVENT=TRANSIENT_ERR'
+    Log ('STATE_MSG=' + $shortResult)
+    Dismiss-ClaimDialogs
+    if ($transientLeft -gt 0) {
+      $retryIdx = ($claimRetriesTotal - $transientLeft) + 1
+      $transientLeft--
+      $waitMs = [Math]::Max(2000, [int]($transientDelay * 1000))
+      Log ('claim offer failed ({0}); cooling down {1:0.0}s and retrying Redeem click ({2}/{3}, {4} left)' -f $shortResult, ($waitMs / 1000.0), $retryIdx, $claimRetriesTotal, $transientLeft)
+      $attempt--
+      Start-Sleep -Milliseconds $waitMs
+      continue
     }
+    Log ('claim offer failed after {0} retries ({1}); marking retry_later' -f $claimRetriesTotal, $shortResult)
   }
 
   if ($success) {
@@ -1933,10 +2206,18 @@ class PowerShellMyAsusUiDriver:
         rc, acct, _ = self._run_helper_cmd([flag_name])
         return rc, acct
 
+    def probe_sso_state(self):
+        cdp_state = self.cdp.get_sso_view_state()
+        if cdp_state in ("login", "signup", "otp"):
+            return "", ("otp" if cdp_state == "otp" else "login")
+        _, acct, detail = self._run_helper_cmd(["-probeAccountOnly"])
+        sso_state = "none"
+        if detail.startswith("sso:"):
+            sso_state = detail.split(":", 1)[1].strip() or "none"
+        return acct, sso_state
+
     def probe_current_account(self) -> str:
-        if self.cdp.has_visible_sso_form():
-            return ""
-        _, acct, _ = self._run_helper_cmd(["-probeAccountOnly"])
+        acct, _ = self.probe_sso_state()
         return acct
 
     def logout_current_account(self):
@@ -2005,6 +2286,7 @@ class PowerShellMyAsusUiDriver:
         with open(path, "w", encoding="utf-8-sig") as f:
             f.write(PS_TEMPLATE)
 
+        effective_retries = max(2, int(transient_retries or 0))
         cmd = [
             "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path,
             "-cn", cn, "-sn", sn,
@@ -2015,7 +2297,7 @@ class PowerShellMyAsusUiDriver:
             "-outDir", self.base_dir,
             "-reloadWaitSec", str(reload_wait),
             "-postRegWaitSec", str(post_reg_wait),
-            "-transientRetries", str(transient_retries),
+            "-transientRetries", str(effective_retries),
             "-transientDelay", str(transient_delay),
         ]
         if expected_sub:
