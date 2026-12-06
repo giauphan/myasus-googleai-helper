@@ -1038,11 +1038,28 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pwBox = Find-SsoField $w 'txtPassword1' '^密碼$|^Password$'
     if ($mailBox -and $pwBox) {
-      $mOk = Set-WebEditText $w $mailBox $emailAddr $false
-      $pOk = Set-WebEditText $w $pwBox ($pw + '') $true
-      try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
-      $remBox = Find-WebElement $w 'option' '' $null $false
-      $rOk = Ensure-CheckBoxChecked $w $remBox '記住我|Remember me'
+      Start-Sleep -Milliseconds 350
+      $mOk = $false
+      $pOk = $false
+      $rOk = $false
+      for ($vTry = 0; $vTry -lt 3; $vTry++) {
+        $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
+        $pwBox = Find-SsoField $w 'txtPassword1' '^密碼$|^Password$'
+        if (-not $mailBox -or (-not $pwBox)) { Start-Sleep -Milliseconds 350; continue }
+        $mOk = Set-WebEditText $w $mailBox $emailAddr $false
+        $pOk = Set-WebEditText $w $pwBox ($pw + '') $true
+        try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+        $remBox = Find-WebElement $w 'option' '' $null $false
+        $rOk = Ensure-CheckBoxChecked $w $remBox '記住我|Remember me'
+        Start-Sleep -Milliseconds 500
+        $rbMail = ''
+        try { $rbMail = $mailBox.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { $rbMail = '' }
+        if ($rbMail -and ($rbMail.Trim().ToLowerInvariant() -eq $emailAddr.Trim().ToLowerInvariant())) {
+          $mOk = $true
+          break
+        }
+        $mOk = $false
+      }
       $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
       if ($loginBtn) { Scroll-WebIntoView $loginBtn }
       $winName = ''
@@ -1397,7 +1414,15 @@ function Extract-Link($w, [string]$prevClip = '', [int]$polls = 10) {
 }
 
 if ($probeAccountOnly) {
-  $w0 = Ensure-UserCenter (Get-Win)
+  $wRaw = Get-Win
+  if ($wRaw) {
+    $wRaw = Dismiss-RememberAsusIdPopup $wRaw
+    if ((Find-ActiveSsoWindow 'txtMail') -or (Find-WebElement $wRaw '' '登入帳號|忘記密碼|立即註冊|馬上加入|驗證碼|認證碼' $null $false)) {
+      Log 'CURRENT_ACCOUNT='
+      exit 0
+    }
+  }
+  $w0 = Ensure-UserCenter $wRaw
   $email0 = Get-CurrentAccountEmail $w0
   Log ('CURRENT_ACCOUNT=' + $email0)
   exit 0
@@ -1847,6 +1872,8 @@ class PowerShellMyAsusUiDriver:
         return rc, acct
 
     def probe_current_account(self) -> str:
+        if self.cdp.has_visible_sso_form():
+            return ""
         _, acct, _ = self._run_helper_cmd(["-probeAccountOnly"])
         return acct
 

@@ -265,8 +265,8 @@ class AccountSwitcher:
         finally:
             stop_ev.set()
 
-    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 16.0) -> str:
-        """Silently wait briefly for login (+ auto OTP fill) when password is already known."""
+    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 2.5) -> str:
+        """Silently check whether login already completed without disturbing an open Login/OTP form."""
         norm_target = normalize_email(target_email)
         cur0 = normalize_email(self.ui.probe_current_account())
         if cur0 == norm_target:

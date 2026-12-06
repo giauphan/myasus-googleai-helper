@@ -239,21 +239,47 @@ class WebView2CdpClient:
             raise RuntimeError(str(exc))
         return (res.get("result") or {}).get("value")
 
+    def has_visible_sso_form(self) -> bool:
+        """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
+        for t in self.find_asus_sso_targets():
+            ws_url = t.get("webSocketDebuggerUrl") or ""
+            if not ws_url:
+                continue
+            try:
+                vis = self._eval_js(
+                    ws_url,
+                    """
+                    (() => {
+                      if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) return false;
+                      const m = document.querySelector('#txtMail');
+                      const txt = document.body ? (document.body.innerText || '') : '';
+                      return !!(m || /登入帳號|馬上加入|驗證碼|認證碼|verification code/i.test(txt));
+                    })()
+                    """,
+                    timeout=2.5,
+                )
+                if vis:
+                    return True
+            except Exception:
+                continue
+        return False
+
     def prepare_login_form(self, email_addr: str, password: str = "") -> Optional[Tuple[bool, str]]:
-        """Returns None if CDP isn't available or SSO view isn't open so caller falls back to UIA."""
+        """Waits for Login WebView2 to finish loading, fills fields, and verifies readback."""
         if not self.is_available():
             return None
 
-        ready_ws = ""
+        ready_ws_list: List[str] = []
         last_switch_ts = 0.0
         saw_any_sso_dom = False
-        for tick in range(16):
+        for tick in range(22):
             cands = self.find_asus_sso_targets()
             if not cands:
-                if tick >= 3:
+                if tick >= 4:
                     return None
-                time.sleep(0.4)
+                time.sleep(0.45)
                 continue
+            ready_ws_list = []
             for t in cands:
                 ws_url = t["webSocketDebuggerUrl"]
                 can_click_switch = (time.time() - last_switch_ts) >= 3.0
@@ -262,6 +288,10 @@ class WebView2CdpClient:
                         ws_url,
                         f"""
                         (() => {{
+                          if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) {{
+                            return 'hidden_webview';
+                          }}
+                          if (document.readyState !== 'complete') return 'loading';
                           const isVis = (el) => {{
                             if (!el) return false;
                             const r = el.getBoundingClientRect();
@@ -280,8 +310,8 @@ class WebView2CdpClient:
                             }}
                             return 'on_signup';
                           }}
-                          if (isVis(mail) && isVis(pw1)) return 'ready';
-                          return 'empty';
+                          if (isVis(mail) && isVis(pw1) && !mail.disabled && !pw1.disabled) return 'ready';
+                          return 'loading';
                         }})()
                         """,
                         timeout=5.0,
@@ -291,62 +321,96 @@ class WebView2CdpClient:
                 except Exception:
                     continue
                 if state == "ready":
-                    ready_ws = ws_url
-                    break
-                if state == "switched":
+                    ready_ws_list.append(ws_url)
+                elif state == "switched":
                     last_switch_ts = time.time()
                     saw_any_sso_dom = True
-                elif state == "on_signup":
+                elif state in ("on_signup", "loading"):
                     saw_any_sso_dom = True
-            if ready_ws:
+            if ready_ws_list:
                 break
-            if not saw_any_sso_dom and tick >= 4:
+            if not saw_any_sso_dom and tick >= 5:
                 return None
-            time.sleep(0.45)
+            time.sleep(0.5)
 
-        if not ready_ws:
+        if not ready_ws_list:
             return None
 
         js = f"""
         (async () => {{
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const expMail = {json.dumps(email_addr or "")};
+          const expPw = {json.dumps(password or "")};
           const setVal = (el, v) => {{
             if (!el) return false;
             el.focus();
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
             el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
             return true;
           }};
-          const mail = document.querySelector('#txtMail');
-          const pw = document.querySelector('#txtPassword1');
-          if (!mail || !pw) return {{ ok: false, detail: 'cdp: txtMail/txtPassword1 not found' }};
-          const mOk = setVal(mail, {json.dumps(email_addr)});
-          const pOk = setVal(pw, {json.dumps(password or "")});
-          const rem = document.querySelector('#option');
-          let rOk = false;
-          if (rem) {{
-            if (!rem.checked) {{
+
+          // Wait briefly for late Vue/ASUS scripts to finish hydrating before first write
+          await sleep(300);
+
+          let mVerified = false;
+          let pVerified = false;
+          let rVerified = false;
+          for (let attempt = 0; attempt < 4; attempt++) {{
+            const mail = document.querySelector('#txtMail');
+            const pw = document.querySelector('#txtPassword1');
+            const rem = document.querySelector('#option');
+            if (!mail || !pw) {{
+              await sleep(400);
+              continue;
+            }}
+            setVal(mail, expMail);
+            setVal(pw, expPw);
+            if (rem && !rem.checked) {{
               rem.click();
               if (!rem.checked) {{
                 const lbl = document.querySelector('label[for="option"]');
                 if (lbl) lbl.click();
               }}
             }}
-            rOk = !!rem.checked;
+            await sleep(550);
+            const mailAfter = document.querySelector('#txtMail');
+            const pwAfter = document.querySelector('#txtPassword1');
+            const remAfter = document.querySelector('#option');
+            mVerified = !!mailAfter && (mailAfter.value || '').trim().toLowerCase() === expMail.trim().toLowerCase();
+            pVerified = !!pwAfter && (expPw ? (pwAfter.value === expPw) : (pwAfter.value === ''));
+            rVerified = !remAfter || !!remAfter.checked;
+            if (mVerified && pVerified && rVerified) break;
+            await sleep(350);
           }}
+
           const btn = Array.from(document.querySelectorAll('button, a')).find(e => /^(登入|Login|Sign in)$/i.test((e.textContent || '').trim()));
           if (btn) btn.scrollIntoView({{ block: 'center' }});
-          return {{ ok: mOk && pOk, detail: `cdp mail=${{mOk}} pw=${{pOk}} remember=${{rOk}}` }};
+          return {{
+            ok: mVerified && pVerified,
+            detail: `cdp verified mail=${{mVerified}} pw=${{pVerified}} remember=${{rVerified}}`,
+          }};
         }})()
         """
-        try:
-            out = self._eval_js(ready_ws, js, timeout=10.0)
-            if isinstance(out, dict):
-                return bool(out.get("ok")), str(out.get("detail") or "")
-        except Exception:
-            return None
+        best_detail = ""
+        any_ok = False
+        for ws_url in ready_ws_list:
+            try:
+                out = self._eval_js(ws_url, js, timeout=14.0)
+                if isinstance(out, dict):
+                    ok = bool(out.get("ok"))
+                    det = str(out.get("detail") or "")
+                    if ok:
+                        any_ok = True
+                        best_detail = det
+                    elif not best_detail:
+                        best_detail = det
+            except Exception:
+                continue
+        if any_ok:
+            return True, best_detail
         return None
 
     def prepare_register_form(self, email_addr: str, password: str) -> Optional[Tuple[bool, str]]:
