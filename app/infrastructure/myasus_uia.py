@@ -528,6 +528,8 @@ function Ensure-UserCenter($w) {
   $w = Dismiss-RememberAsusIdPopup $w
   $acct0 = By-VisibleId $w 'CenterAccountText'
   if ($acct0) { return $w }
+  if (Find-WebElement $w 'txtMail' '' $null $false) { return $w }
+  if (Find-WebElement $w '' '登入帳號|馬上加入|立即註冊' $null $false) { return $w }
   $back = By-Name $w '^Back$|^返回$'
   if (Is-Visible $back) {
     Hit $back
@@ -810,13 +812,15 @@ function Open-SsoLoginScreen($w) {
       return (Get-Win)
     }
   }
-  $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
-  if ($loginBtn) {
-    Click-WebElement $w $loginBtn | Out-Null
-    Start-Sleep -Milliseconds 1400
-    $aw = Find-ActiveSsoWindow 'txtMail'
-    if ($aw) { return $aw }
-    return (Get-Win)
+  if (-not (Find-WebElement $w '' '登入帳號|忘記密碼|立即註冊' $null $false)) {
+    $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
+    if ($loginBtn) {
+      Click-WebElement $w $loginBtn | Out-Null
+      Start-Sleep -Milliseconds 1400
+      $aw = Find-ActiveSsoWindow 'txtMail'
+      if ($aw) { return $aw }
+      return (Get-Win)
+    }
   }
   return $w
 }
@@ -938,9 +942,24 @@ function Ensure-WebAgreements($w) {
 
 function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
   $w = Open-SsoLoginScreen (Get-Win)
-  for ($k = 0; $k -lt 15; $k++) {
+  $lastLoginSwitch = [DateTime]::MinValue
+  for ($k = 0; $k -lt 25; $k++) {
     $aw = Find-ActiveSsoWindow 'txtMail'
     if ($aw) { $w = $aw }
+    elseif (-not $w) { $w = Open-SsoLoginScreen (Get-Win) }
+
+    $pw2Check = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
+    if ($pw2Check -and (((Get-Date) - $lastLoginSwitch).TotalSeconds -ge 2.5)) {
+      $backLogin = Find-WebElement $w 'LogInLink' '^登入$|^Log in$' $null $false
+      if ($backLogin) {
+        Log 'prepare_login: on SignUp screen, clicking LogInLink to switch to Login'
+        Click-WebElement $w $backLogin | Out-Null
+        $lastLoginSwitch = Get-Date
+        Start-Sleep -Milliseconds 1200
+        continue
+      }
+    }
+
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pwBox = Find-SsoField $w 'txtPassword1' '密碼|Password'
     if ($mailBox -and $pwBox) {
@@ -948,6 +967,8 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
       $pOk = $true
       if ($pw) {
         $pOk = Set-WebEditText $w $pwBox $pw $true
+        try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+      } else {
         try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
       }
       $remBox = Find-WebElement $w 'option' '' $null $false
@@ -1734,7 +1755,7 @@ class PowerShellMyAsusUiDriver:
 
     def prepare_login_form(self, email_addr: str, password: str = ""):
         cdp_res = self.cdp.prepare_login_form(email_addr, password)
-        if cdp_res is not None:
+        if cdp_res is not None and cdp_res[0]:
             return cdp_res
         args = ["-prepareLoginOnly", "-targetEmail", email_addr or ""]
         if password:
@@ -1744,7 +1765,7 @@ class PowerShellMyAsusUiDriver:
 
     def prepare_register_form(self, email_addr: str, password: str):
         cdp_res = self.cdp.prepare_register_form(email_addr, password)
-        if cdp_res is not None:
+        if cdp_res is not None and (cdp_res[0] or cdp_res[1] == "EMAIL_EXISTS"):
             return cdp_res
         args = ["-prepareRegisterOnly", "-targetEmail", email_addr or "", "-targetPassword", password or ""]
         rc, acct, detail = self._run_helper_cmd(args, timeout=55)
@@ -1752,8 +1773,8 @@ class PowerShellMyAsusUiDriver:
 
     def fill_otp_code(self, code: str) -> bool:
         cdp_ok = self.cdp.fill_otp_code(code)
-        if cdp_ok is not None:
-            return cdp_ok
+        if cdp_ok:
+            return True
         rc, _, _ = self._run_helper_cmd(["-fillOtpOnly", "-otpCode", code or ""])
         return rc == 0
 

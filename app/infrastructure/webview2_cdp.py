@@ -146,16 +146,18 @@ class WebView2CdpClient:
 
     def find_asus_sso_target(self) -> Optional[dict]:
         targets = self.list_targets(timeout=1.2)
-        for t in targets:
-            ws = t.get("webSocketDebuggerUrl") or ""
-            url = (t.get("url") or "").lower()
-            if ws and "account.asus.com" in url:
-                return t
-        for t in targets:
-            ws = t.get("webSocketDebuggerUrl") or ""
-            title = t.get("title") or ""
-            if ws and any(k in title for k in ("華碩帳號", "ASUS Account", "登入帳號", "加入華碩")):
-                return t
+        page_targets = [t for t in targets if t.get("type") in (None, "", "page", "webview")]
+        for pool in (page_targets, targets):
+            for t in pool:
+                ws = t.get("webSocketDebuggerUrl") or ""
+                url = (t.get("url") or "").lower()
+                if ws and "account.asus.com" in url and "recaptcha" not in url:
+                    return t
+            for t in pool:
+                ws = t.get("webSocketDebuggerUrl") or ""
+                title = t.get("title") or ""
+                if ws and any(k in title for k in ("華碩帳號", "ASUS Account", "登入帳號", "加入華碩")):
+                    return t
         return None
 
     def _eval_js(self, ws_url: str, js_code: str, timeout: float = 15.0) -> Any:
@@ -175,15 +177,47 @@ class WebView2CdpClient:
         return (res.get("result") or {}).get("value")
 
     def prepare_login_form(self, email_addr: str, password: str = "") -> Optional[Tuple[bool, str]]:
-        """Returns None if CDP target isn't available (caller should fall back to UIA)."""
+        """Returns None if CDP target isn't available or blocked so caller falls back to UIA."""
         target = self.find_asus_sso_target()
         if not target:
             return None
+
+        for _ in range(18):
+            target = self.find_asus_sso_target()
+            if not target:
+                time.sleep(0.4)
+                continue
+            ws_url = target["webSocketDebuggerUrl"]
+            try:
+                state = self._eval_js(
+                    ws_url,
+                    """
+                    (() => {
+                      const pw2 = document.querySelector('#txtPassword2');
+                      if (pw2) {
+                        const backLogin = document.querySelector('#LogInLink');
+                        if (backLogin) { backLogin.click(); return 'switching_to_login'; }
+                      }
+                      const ok = !!(document.querySelector('#txtMail') && document.querySelector('#txtPassword1') && !document.querySelector('#txtPassword2'));
+                      return ok ? 'ready' : 'waiting';
+                    })()
+                    """,
+                    timeout=6.0,
+                )
+            except Exception:
+                return None
+            if state == "ready":
+                break
+            time.sleep(0.8 if state == "switching_to_login" else 0.4)
+        else:
+            return None
+
         ws_url = target["webSocketDebuggerUrl"]
         js = f"""
         (async () => {{
           const setVal = (el, v) => {{
             if (!el) return false;
+            el.focus();
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
@@ -199,7 +233,10 @@ class WebView2CdpClient:
           const rem = document.querySelector('#option');
           let rOk = false;
           if (rem) {{
-            if (!rem.checked) rem.click();
+            if (!rem.checked) {{
+              const lbl = document.querySelector('label[for="option"]');
+              if (lbl) lbl.click(); else rem.click();
+            }}
             rOk = !!rem.checked;
           }}
           const btn = Array.from(document.querySelectorAll('button, a')).find(e => /^(登入|Login|Sign in)$/.test((e.textContent || '').trim()));
@@ -211,9 +248,9 @@ class WebView2CdpClient:
             out = self._eval_js(ws_url, js, timeout=12.0)
             if isinstance(out, dict):
                 return bool(out.get("ok")), str(out.get("detail") or "")
-        except Exception as exc:
-            return False, f"cdp error: {exc}"
-        return False, "cdp: empty response"
+        except Exception:
+            return None
+        return None
 
     def prepare_register_form(self, email_addr: str, password: str) -> Optional[Tuple[bool, str]]:
         """Fills SignUp form via CDP in the background. Returns None if CDP target isn't available."""

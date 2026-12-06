@@ -206,19 +206,21 @@ class AccountSwitcher:
     def _try_switch_or_prepare_login(self, target_email: str, password: str, cur: str) -> Tuple[bool, bool, str]:
         """Try switching via cached SSO dropdown first; otherwise logout and prefill login form."""
         norm_target = normalize_email(target_email)
-        switched, cur_after = self.ui.switch_cached_account(norm_target)
-        cur_after_norm = normalize_email(cur_after or self.ui.probe_current_account())
-        if switched and cur_after_norm == norm_target:
-            return True, False, cur_after_norm
-
-        active = cur_after_norm or normalize_email(cur)
+        active = normalize_email(cur)
         if active:
-            self.ui.logout_current_account()
-        prepped, cur_after_prep = self.ui.prepare_login_form(norm_target, password)
-        cur_prep_norm = normalize_email(cur_after_prep)
-        if cur_prep_norm == norm_target:
-            return True, True, cur_prep_norm
-        return False, prepped, cur_prep_norm
+            switched, cur_after = self.ui.switch_cached_account(norm_target)
+            cur_after_norm = normalize_email(cur_after or self.ui.probe_current_account())
+            if switched and cur_after_norm == norm_target:
+                return True, False, cur_after_norm
+            active = cur_after_norm or active
+            if active:
+                self.ui.logout_current_account()
+
+        prepped, detail_or_acc = self.ui.prepare_login_form(norm_target, password)
+        maybe_acc = normalize_email(detail_or_acc)
+        if "@" in maybe_acc and " " not in maybe_acc and maybe_acc == norm_target:
+            return True, True, maybe_acc
+        return False, prepped, (detail_or_acc or "")
 
     def _switch_to_owner(
         self, sn: str, owner: str, cur: str, *, max_per_account: int, dry_run: bool
@@ -233,7 +235,7 @@ class AccountSwitcher:
         self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
         pw = self.account_store.accounts.get(owner, {}).get("password", "")
-        switched, prepped, _ = self._try_switch_or_prepare_login(owner, pw, cur)
+        switched, prepped, ui_detail = self._try_switch_or_prepare_login(owner, pw, cur)
         if switched:
             self.logger.log("Da chuyen nhanh sang tai khoan cu '%s' qua MyASUS SSO." % owner)
             self.account_store.add_or_update(owner, max_devices=max(1, max_per_account))
@@ -246,10 +248,12 @@ class AccountSwitcher:
             if self.clipboard.copy(pw):
                 self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
         elif self.clipboard.copy(owner):
-            self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard.")
+            self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard (chua luu password cua acc nay trong accounts.json).")
         if prepped:
-            self.prompter.print_line("[MyASUS] Da mo man hinh '登入帳號' va tu dien san Email%s." % (
-                " + Password" if pw else " (chua co password trong accounts.json)"))
+            self.prompter.print_line("[MyASUS] Da tu dien Email%s (%s)." % (
+                " + Password + Remember me" if pw else " + Remember me", ui_detail or "OK"))
+        elif ui_detail:
+            self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
 
         while True:
             ans = self.prompter.prompt(
