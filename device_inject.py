@@ -631,21 +631,31 @@ def do_models(args):
     if not pids:
         log.error("%s 不在运行" % args.exe)
         return 3
-    mp = MemProc(pids[0])
-    try:
-        seen = {}
-        # 只统计候选锚点在堆里出现了几个合法 String 对象
-        for m in collect_models(args):
-            objs, mt = mp.find_string_objects(m)
-            if objs:
-                seen[m] = (len(objs), mt)
-        for m, (n, mt) in sorted(seen.items()):
-            print("%-14s 对象 %d 个  MT %s" % (m, n, ("%#x" % mt) if mt else "-"))
-        if not seen:
-            print("一个都没匹配到；用 --discover-models 多列几个机型名")
-    finally:
-        mp.close()
-    return 0
+    last_err = None
+    for pid in pids:
+        try:
+            mp = MemProc(pid)
+        except Exception as e:
+            log.warning("PID %d: %s（跳过，尝试下一个 PID）" % (pid, e))
+            last_err = e
+            continue
+        try:
+            seen = {}
+            # 只统计候选锚点在堆里出现了几个合法 String 对象
+            for m in collect_models(args):
+                objs, mt = mp.find_string_objects(m)
+                if objs:
+                    seen[m] = (len(objs), mt)
+            for m, (n, mt) in sorted(seen.items()):
+                print("%-14s 对象 %d 个  MT %s" % (m, n, ("%#x" % mt) if mt else "-"))
+            if not seen:
+                print("一个都没匹配到；用 --discover-models 多列几个机型名")
+            return 0
+        finally:
+            mp.close()
+    if last_err:
+        log.error("%s" % last_err)
+    return 3
 
 
 def do_patch(args, loop=False):
@@ -669,14 +679,20 @@ def do_patch(args, loop=False):
                 return 3
             time.sleep(2)
             continue
-        pid = pids[0]
-        if pid != last_pid or loop:
-            last_pid = pid
-            rc = run_for_pid(pid, args, models, deadline, loop)
-            if not loop:
-                return rc
-            if deadline and time.time() > deadline:
-                return 0
+        last_rc = 3
+        for pid in pids:
+            if pid != last_pid or loop:
+                rc = run_for_pid(pid, args, models, deadline, loop)
+                last_rc = rc
+                if rc == 0:
+                    last_pid = pid
+                    if not loop:
+                        return 0
+                    break
+                if deadline and time.time() > deadline:
+                    return 0
+        if not loop:
+            return last_rc
         time.sleep(1)
 
 
