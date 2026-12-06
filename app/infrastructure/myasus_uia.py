@@ -1919,6 +1919,8 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       break
     }
     $okPre = By-VisibleId $w 'OKBtn'
+    if (-not $okPre) { $okPre = By-VisibleId $w 'PrimaryButton' }
+    if (-not $okPre) { $okPre = By-VisibleId $w 'CloseButton' }
     if ($okPre) {
       $preNames = Names $w
       $preBad = @($preNames | Where-Object { $_ -match $FAIL_PAT })
