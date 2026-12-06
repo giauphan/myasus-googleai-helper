@@ -94,6 +94,12 @@ def build_redeem_service(
     report_output = CsvStatusReportStore()
 
     otp_cfg = load_otp_config(gmail_config) if os.path.exists(gmail_config) else None
+    login_otp_client = None
+    if otp_cfg is not None:
+        try:
+            login_otp_client = GmailImapOtpProvider.from_config(otp_cfg)
+        except Exception:
+            login_otp_client = None
 
     def _create_account_cb():
         if not os.path.exists(gmail_config):
@@ -118,6 +124,9 @@ def build_redeem_service(
         logger=logger,
         prompter=prompter,
         create_account_cb=_create_account_cb if os.path.exists(gmail_config) else None,
+        otp_client=login_otp_client,
+        otp_timeout_sec=(otp_cfg.otp_timeout_sec if otp_cfg else 120.0),
+        otp_poll_interval_sec=(otp_cfg.otp_poll_interval_sec if otp_cfg else 3.0),
         default_password=(otp_cfg.default_account_password if otp_cfg else ""),
         managed_domain=(otp_cfg.email_domain if otp_cfg else ""),
     )

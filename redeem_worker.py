@@ -81,6 +81,14 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
         logger=_DEFAULT_LOGGER,
         browser_history=BrowserHistoryOfferFinder(),
     )
+    cfg_path = os.path.join(HERE, "accounts_config.json")
+    otp_cfg = load_otp_config(cfg_path) if os.path.exists(cfg_path) else None
+    login_otp = None
+    if otp_cfg is not None:
+        try:
+            login_otp = GmailImapOtpProvider.from_config(otp_cfg)
+        except Exception:
+            login_otp = None
     svc = RedeemBatchService(
         state_store=state,
         account_store=pool,
@@ -96,6 +104,9 @@ def run_one_device(cn, sn, model, model_override, attempts, interval, submit_del
             clipboard=WindowsClipboard(),
             logger=_DEFAULT_LOGGER,
             prompter=ConsolePrompter(),
+            otp_client=login_otp,
+            default_password=(otp_cfg.default_account_password if otp_cfg else ""),
+            managed_domain=(otp_cfg.email_domain if otp_cfg else ""),
         ),
         saved_link_reader=lambda dev_sn: read_saved_activation_link(HERE, dev_sn),
     )
