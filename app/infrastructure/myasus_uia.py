@@ -46,10 +46,53 @@ Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
 public static class WinClick {
+    public static bool Background = true;
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] static extern bool ScreenToClient(IntPtr hWnd, ref POINT pt);
+    [DllImport("user32.dll")] static extern IntPtr ChildWindowFromPointEx(IntPtr hWnd, POINT pt, uint flags);
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
+    public static void Focus(IntPtr hwnd) {
+        if (Background || hwnd == IntPtr.Zero) return;
+        SetForegroundWindow(hwnd);
+    }
+    public static void RestoreNoActivate(IntPtr hwnd) {
+        if (hwnd != IntPtr.Zero) ShowWindowAsync(hwnd, 4); // SW_SHOWNOACTIVATE
+    }
+    public static bool PostEnter(IntPtr hwnd, int sx, int sy) {
+        if (hwnd == IntPtr.Zero) return false;
+        IntPtr target = DeepestChild(hwnd, sx, sy);
+        PostMessage(target, 0x0100, (IntPtr)0x0D, IntPtr.Zero);
+        System.Threading.Thread.Sleep(30);
+        return PostMessage(target, 0x0101, (IntPtr)0x0D, IntPtr.Zero);
+    }
+    static IntPtr DeepestChild(IntPtr root, int sx, int sy) {
+        IntPtr cur = root;
+        for (int i = 0; i < 16; i++) {
+            POINT pt; pt.X = sx; pt.Y = sy;
+            if (!ScreenToClient(cur, ref pt)) break;
+            IntPtr child = ChildWindowFromPointEx(cur, pt, 0x0001 | 0x0002);
+            if (child == IntPtr.Zero || child == cur) break;
+            cur = child;
+        }
+        return cur;
+    }
+    public static bool PostClick(IntPtr hwnd, int sx, int sy) {
+        if (hwnd == IntPtr.Zero) return false;
+        IntPtr target = DeepestChild(hwnd, sx, sy);
+        POINT pt; pt.X = sx; pt.Y = sy;
+        if (!ScreenToClient(target, ref pt)) return false;
+        IntPtr lp = (IntPtr)(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
+        PostMessage(target, 0x0200, IntPtr.Zero, lp);
+        PostMessage(target, 0x0201, (IntPtr)1, lp);
+        System.Threading.Thread.Sleep(40);
+        return PostMessage(target, 0x0202, IntPtr.Zero, lp);
+    }
     public static void ClickAt(IntPtr hwnd, int x, int y) {
+        if (Background) { PostClick(hwnd, x, y); return; }
         if (hwnd != IntPtr.Zero) { SetForegroundWindow(hwnd); System.Threading.Thread.Sleep(120); }
         SetCursorPos(x, y);
         System.Threading.Thread.Sleep(60);
@@ -62,6 +105,26 @@ public static class WinClick {
 
 $AE = [System.Windows.Automation.AutomationElement]
 $TW = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+
+[WinClick]::Background = ($env:MYASUS_FOREGROUND_INPUT -ne '1')
+$BG = [WinClick]::Background
+
+function Send-KeysSafe([string]$keys) {
+  if ($BG) { return }
+  [System.Windows.Forms.SendKeys]::SendWait($keys)
+}
+
+function Invoke-ByPattern($el, [int]$depth = 3) {
+  $anc = $el
+  for ($d = 0; $d -le $depth; $d++) {
+    if (-not $anc) { break }
+    try { $anc.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); return $true } catch {}
+    try { $anc.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); return $true } catch {}
+    try { $anc.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle(); return $true } catch {}
+    try { $anc = $TW.GetParent($anc) } catch { $anc = $null }
+  }
+  return $false
+}
 $SUCCESS_PAT = 'successful|Success!|Success |Redeem code|redeem code|Congratulations|Open Google|Redemption complete|兌換成功|兑换成功'
 $FAIL_PAT    = 'Redemption failed|backend|Error message|Error\s*code|Please try again|cannot find this registered product|not registered|does not have this registered product|並無此註冊產品|并无此注册产品|無此註冊產品|无此注册产品|(?<![A-Za-z0-9])-99(?![0-9])|錯誤代碼|错误代码|兌換失敗|兑换失败|伺服器發生問題|伺服器发生问题|無法兌換|无法兑换|錯誤訊息|错误讯息|稍後重試|稍后重试|已兌換|已兑换|已領取|已领取|發生錯誤|发生错误'
 $POPUP_ERR_PAT = '(?<![A-Za-z0-9])-99(?![0-9])|錯誤代碼|错误代码|Error\s*code|錯誤訊息|错误讯息|Redemption failed|兌換失敗|兑换失败|伺服器發生問題|伺服器发生问题|experiencing an issue on the backend'
@@ -76,7 +139,12 @@ function Restore-WinIfMinimized($w) {
   try {
     $wp = $w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     if ($wp.Current.WindowVisualState -eq [System.Windows.Automation.WindowVisualState]::Minimized) {
-      $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+      if ($BG) {
+        $h0 = Get-WindowHwnd $w
+        if ($h0 -ne [IntPtr]::Zero) { [WinClick]::RestoreNoActivate($h0) }
+      } else {
+        $wp.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
+      }
       Start-Sleep -Milliseconds 150
     }
   } catch {}
@@ -643,6 +711,7 @@ function Click-WebElement($w, $el, [int]$xOffset = -1) {
   if (-not $w -or (-not $el)) { return $false }
   Scroll-WebIntoView $el
   Start-Sleep -Milliseconds 120
+  if ($BG -and (Invoke-ByPattern $el 0)) { Start-Sleep -Milliseconds 90; return $true }
   $hwnd = Get-WindowHwnd $w
   try {
     $r = $el.Current.BoundingRectangle
@@ -661,6 +730,17 @@ function Click-WebElement($w, $el, [int]$xOffset = -1) {
 
 function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
   if (-not $el) { return $false }
+  if ($BG) {
+    try {
+      $vpBg = $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+      $vpBg.SetValue($val)
+      Start-Sleep -Milliseconds 120
+      $rbBg = ''
+      try { $rbBg = [string]$vpBg.Current.Value } catch { $rbBg = '' }
+      if ($isSecret) { return ($rbBg.Length -gt 0 -or (-not $val)) }
+      return ($rbBg -eq $val)
+    } catch { return $false }
+  }
   Scroll-WebIntoView $el
   Start-Sleep -Milliseconds 120
   $hwnd = Get-WindowHwnd $w
@@ -679,9 +759,9 @@ function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
 
   if (-not $val) {
     try {
-      [System.Windows.Forms.SendKeys]::SendWait('^a')
+      Send-KeysSafe ('^a')
       Start-Sleep -Milliseconds 40
-      [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+      Send-KeysSafe ('{BACKSPACE}')
     } catch {}
     return $true
   }
@@ -697,14 +777,14 @@ function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
 
   $okPaste = $false
   try {
-    if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 60 }
+    if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::Focus($hwnd); Start-Sleep -Milliseconds 60 }
     [System.Windows.Forms.Clipboard]::SetText($val)
     Start-Sleep -Milliseconds 40
-    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Send-KeysSafe ('^a')
     Start-Sleep -Milliseconds 40
-    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}')
+    Send-KeysSafe ('{BACKSPACE}')
     Start-Sleep -Milliseconds 40
-    [System.Windows.Forms.SendKeys]::SendWait('^v')
+    Send-KeysSafe ('^v')
     Start-Sleep -Milliseconds 140
     $okPaste = $true
   } catch {}
@@ -727,10 +807,10 @@ function Set-WebEditText($w, $el, [string]$val, [bool]$isSecret = $false) {
   try {
     $el.SetFocus()
     Start-Sleep -Milliseconds 80
-    [System.Windows.Forms.SendKeys]::SendWait('^a')
+    Send-KeysSafe ('^a')
     Start-Sleep -Milliseconds 40
     $escaped = $val -replace '([+^%~(){}\[\]])', '{$1}'
-    [System.Windows.Forms.SendKeys]::SendWait($escaped)
+    Send-KeysSafe ($escaped)
     Start-Sleep -Milliseconds 120
     if (-not $isSecret) {
       $curVal2 = ''
@@ -1160,12 +1240,21 @@ function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '
     if ($stillAfterInvoke -and $watchEditEl) {
       try {
         $hwnd = Get-WindowHwnd $w
-        if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::SetForegroundWindow($hwnd) | Out-Null; Start-Sleep -Milliseconds 60 }
-        try { $watchEditEl.SetFocus() } catch { Click-WebElement $w $watchEditEl | Out-Null }
-        Start-Sleep -Milliseconds 80
-        [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-        $clicked = $true
-        Start-Sleep -Milliseconds 450
+        if ($BG) {
+          $er = $watchEditEl.Current.BoundingRectangle
+          if ($hwnd -ne [IntPtr]::Zero -and $er.Width -gt 2 -and $er.Height -gt 2) {
+            [WinClick]::PostEnter($hwnd, [int]($er.Left + $er.Width / 2), [int]($er.Top + $er.Height / 2)) | Out-Null
+            $clicked = $true
+            Start-Sleep -Milliseconds 450
+          }
+        } else {
+          if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::Focus($hwnd); Start-Sleep -Milliseconds 60 }
+          try { $watchEditEl.SetFocus() } catch { Click-WebElement $w $watchEditEl | Out-Null }
+          Start-Sleep -Milliseconds 80
+          Send-KeysSafe ('{ENTER}')
+          $clicked = $true
+          Start-Sleep -Milliseconds 450
+        }
       } catch {}
     }
   }
@@ -1208,7 +1297,7 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
         if (-not $mailBox -or (-not $pwBox)) { Start-Sleep -Milliseconds 350; continue }
         $mOk = Set-WebEditText $w $mailBox $emailAddr $false
         $pOk = Set-WebEditText $w $pwBox ($pw + '') $true
-        try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+        try { Send-KeysSafe ('{TAB}') } catch {}
         $remBox = Find-WebElement $w 'option' '' $null $false
         $rOk = Ensure-CheckBoxChecked $w $remBox '記住我|Remember me'
         Start-Sleep -Milliseconds 500
@@ -1283,7 +1372,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
         return $false
       }
       $p2Ok = Set-WebEditText $w $pw2Box $pw $true
-      try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}'); Start-Sleep -Milliseconds 350 } catch {}
+      try { Send-KeysSafe ('{TAB}'); Start-Sleep -Milliseconds 350 } catch {}
       $pageTxt2 = (Names $w) -join ' | '
       if ($pageTxt2 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists') {
         Log 'UI_DETAIL=EMAIL_EXISTS'
@@ -1339,7 +1428,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
 
 function Submit-OtpFormAfterFill($w, $anchorEdit) {
   if (-not $w) { return $false }
-  try { [System.Windows.Forms.SendKeys]::SendWait('{TAB}') } catch {}
+  try { Send-KeysSafe ('{TAB}') } catch {}
   Start-Sleep -Milliseconds 280
   if ($anchorEdit -and (-not (Is-Visible $anchorEdit))) {
     $wPost0 = Get-Win
