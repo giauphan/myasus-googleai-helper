@@ -1758,12 +1758,49 @@ if ($fillOtpOnly) {
 
 Log ('=== worker start cn={0} sn={1} expectedSub={2} forceReload={3} interval={4} submit={5} max={6} dryRun={7} ===' -f $cn, $sn, $expectedSub, $forceReload, $interval, $submitDelay, $maxAttempts, $dryRun)
 
+function Is-SafeDialogButton($w, $el) {
+  if (-not $w -or (-not $el)) { return $false }
+  $aid = ''; $nm = ''
+  try { $aid = [string]$el.Current.AutomationId; $nm = ([string]$el.Current.Name).Trim() } catch {}
+  if ($aid -match '^(Close|Minimize|Maximize|Restore|BackButton)$') { return $false }
+  try {
+    $wr = $w.Current.BoundingRectangle
+    $er = $el.Current.BoundingRectangle
+    if ($wr.Width -gt 200 -and $wr.Height -gt 200 -and $er.Width -gt 0 -and $er.Height -gt 0) {
+      # Never click anything in the window titlebar top-right strip (Minimize/Maximize/Close X)
+      if ($er.Top -lt ($wr.Top + 60) -and $er.Right -gt ($wr.Right - 200)) { return $false }
+    }
+  } catch {}
+  $inDialog = $false
+  $anc = $el
+  for ($d = 0; $d -lt 8; $d++) {
+    if (-not $anc) { break }
+    $aCls = ''; $aId = ''; $aCt = 0
+    try {
+      $aCls = [string]$anc.Current.ClassName
+      $aId = [string]$anc.Current.AutomationId
+      $aCt = [int]$anc.Current.ControlType.Id
+    } catch {}
+    if ($aCt -eq [System.Windows.Automation.ControlType]::TitleBar.Id -or
+        $aCls -match 'TitleBar|ApplicationFrameTitleBar' -or
+        $aId -match 'TitleBar') {
+      return $false
+    }
+    if ($aCls -match 'ContentDialog|Dialog|Popup' -or $aId -match 'Dialog|Popup|ConfirmDialog') {
+      $inDialog = $true
+    }
+    try { $anc = $TW.GetParent($anc) } catch { $anc = $null }
+  }
+  if ($aid -eq 'CloseButton' -and (-not $inDialog)) { return $false }
+  return $true
+}
+
 function Dismiss-ClaimDialogs {
   $wCur = Get-Win
   if (-not $wCur) { return }
-  foreach ($cid in @('RegisterTryAgainCancelButton', 'OKBtn', 'CloseButton', 'CancelBtn')) {
+  foreach ($cid in @('RegisterTryAgainCancelButton', 'OKBtn', 'PrimaryButton', 'CloseButton', 'CancelBtn')) {
     $b = By-VisibleId $wCur $cid
-    if ($b) {
+    if ($b -and (Is-SafeDialogButton $wCur $b)) {
       Hit $b
       Start-Sleep -Milliseconds 250
       $wCur = Get-Win
@@ -1788,9 +1825,9 @@ while ($infinite -or $attempt -lt $maxAttempts) {
   $w = Get-Win
   if (-not $w) { Log 'MyASUS window gone; stop'; break }
 
-  foreach ($leftoverId in @('RegisterTryAgainCancelButton', 'OKBtn', 'CloseButton', 'CancelBtn')) {
+  foreach ($leftoverId in @('RegisterTryAgainCancelButton', 'OKBtn', 'PrimaryButton', 'CloseButton', 'CancelBtn')) {
     $leftBtn = By-VisibleId $w $leftoverId
-    if ($leftBtn) {
+    if ($leftBtn -and (Is-SafeDialogButton $w $leftBtn)) {
       Hit $leftBtn
       Log ('dismissed leftover dialog ({0})' -f $leftoverId)
       Start-Sleep -Milliseconds 250
@@ -1919,8 +1956,15 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       break
     }
     $okPre = By-VisibleId $w 'OKBtn'
-    if (-not $okPre) { $okPre = By-VisibleId $w 'PrimaryButton' }
-    if (-not $okPre) { $okPre = By-VisibleId $w 'CloseButton' }
+    if ($okPre -and (-not (Is-SafeDialogButton $w $okPre))) { $okPre = $null }
+    if (-not $okPre) {
+      $candPre = By-VisibleId $w 'PrimaryButton'
+      if ($candPre -and (Is-SafeDialogButton $w $candPre)) { $okPre = $candPre }
+    }
+    if (-not $okPre) {
+      $candClose = By-VisibleId $w 'CloseButton'
+      if ($candClose -and (Is-SafeDialogButton $w $candClose)) { $okPre = $candClose }
+    }
     if ($okPre) {
       $preNames = Names $w
       $preBad = @($preNames | Where-Object { $_ -match $FAIL_PAT })
@@ -2089,9 +2133,9 @@ while ($infinite -or $attempt -lt $maxAttempts) {
       break
     }
 
-    foreach ($cdId in @('CloseButton', 'PrimaryButton')) {
+    foreach ($cdId in @('PrimaryButton', 'CloseButton')) {
       $cdBtn = By-VisibleId $w $cdId
-      if ($cdBtn) {
+      if ($cdBtn -and (Is-SafeDialogButton $w $cdBtn)) {
         $cdMsg = Dialog-Text $w $cdBtn
         if ($cdMsg -match $SUCCESS_PAT) {
           $success = $true
