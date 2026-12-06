@@ -2,6 +2,7 @@
 """Account management and MyASUS account-switching use cases."""
 
 import threading
+import time
 from typing import Callable, Optional, Tuple
 
 from app.application.ports import (
@@ -255,10 +256,50 @@ class AccountSwitcher:
 
         t = threading.Thread(target=_watcher, name="login-otp-watcher", daemon=True)
         t.start()
+        norm_target = normalize_email(target_email)
+        p_until = getattr(self.prompter, "prompt_until", None)
         try:
+            if callable(p_until):
+                return p_until(prompt_text, stop_check=lambda: normalize_email(self.ui.probe_current_account()) == norm_target)
             return self.prompter.prompt(prompt_text)
         finally:
             stop_ev.set()
+
+    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 16.0) -> str:
+        """Silently wait briefly for login (+ auto OTP fill) when password is already known."""
+        norm_target = normalize_email(target_email)
+        cur0 = normalize_email(self.ui.probe_current_account())
+        if cur0 == norm_target:
+            return cur0
+        if not self.ui.is_running():
+            return ""
+        deadline = time.time() + max(2.0, float(max_wait_sec))
+        otp_delivered = False
+        while time.time() < deadline:
+            if self.otp_client is not None and otp_cursor is not None and not otp_delivered:
+                try:
+                    code, _subj, _ = self.otp_client.wait_for_otp(
+                        target_to=norm_target,
+                        timeout_sec=2.5,
+                        poll_interval=1.2,
+                        min_uid=otp_cursor,
+                    )
+                except Exception:
+                    code = ""
+                if code:
+                    otp_delivered = True
+                    try:
+                        self.ui.fill_otp_code(code)
+                    except Exception:
+                        pass
+                    self.clipboard.copy(code)
+                    self.logger.log("Da tu dong lay & dien OTP dang nhap cho '%s'." % norm_target)
+            else:
+                time.sleep(1.5)
+            cur_now = normalize_email(self.ui.probe_current_account())
+            if cur_now == norm_target:
+                return cur_now
+        return ""
 
     def _resolve_password(self, email_addr: str) -> str:
         norm = normalize_email(email_addr)
@@ -358,12 +399,17 @@ class AccountSwitcher:
             self._touch_account(owner, max_per_account)
             return owner, True
 
+        if pw and prepped:
+            auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor)
+            if auto_acc == owner:
+                self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
+                self._touch_account(owner, max_per_account)
+                return owner, True
+
         self.prompter.print_line("\n=== CHUYEN VE TAI KHOAN CU CHO %s ===" % sn)
         self.prompter.print_line("Can dang nhap lai tai khoan : %s" % owner)
         if pw:
-            self.prompter.print_line("Mat khau (trong accounts.json): %s" % pw)
-            if self.clipboard.copy(pw):
-                self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
+            self.clipboard.copy(pw)
         elif self.clipboard.copy(owner):
             self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard (go 'pw:<mat_khau>' de luu & tu dien password).")
         if prepped:
@@ -371,13 +417,14 @@ class AccountSwitcher:
                 " + Password + Remember me" if pw else " + Remember me", ui_detail or "OK"))
         elif ui_detail:
             self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
-        if self.otp_client is not None:
-            self.prompter.print_line("[IMAP] Dang tu dong canh OTP dang nhap cho %s (neu ASUS yeu cau OTP, tool se tu lay & tu dien)." % owner)
+        if not pw and self.otp_client is not None:
+            self.prompter.print_line("[IMAP] Dang tu dong canh OTP dang nhap cho %s." % owner)
 
         while True:
+            hint_opts = "go 'otp' quet OTP, 'skip' bo qua" if pw else "go 'otp' quet OTP, 'pw:<pass>' dien pass, 'skip' bo qua"
             raw_ans = self._prompt_with_auto_otp(
                 owner,
-                "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (go 'otp' quet lai OTP, 'pw:<pass>' dien pass, 'skip' bo qua): " % owner,
+                "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (%s): " % (owner, hint_opts),
                 otp_cursor,
             ).strip()
             low_ans = raw_ans.lower()
@@ -425,13 +472,18 @@ class AccountSwitcher:
                 self._touch_account(c_email, max_per_account)
                 return c_email, True
 
+            if c_pw and prepped:
+                auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor)
+                if auto_acc2 == normalize_email(c_email):
+                    self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
+                    self._touch_account(c_email, max_per_account)
+                    return normalize_email(c_email), True
+
             cnt = count_account_devices(self.account_store.accounts, c_email, state_items=self.state_store.items)
             self.prompter.print_line("\n=== CHUYEN SANG TAI KHOAN CON TRONG SLOT ===")
             self.prompter.print_line("Email   : %s (%d/%d may)" % (c_email, cnt, max_per_account))
             if c_pw:
-                self.prompter.print_line("Password: %s" % c_pw)
                 self.clipboard.copy(c_pw)
-                self.prompter.print_line("[CLIPBOARD] Da copy mat khau vao clipboard.")
             else:
                 self.clipboard.copy(c_email)
             if prepped:
@@ -439,7 +491,7 @@ class AccountSwitcher:
                     " + Password + Remember me" if c_pw else " + Remember me", ui_detail or "OK"))
             elif ui_detail:
                 self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
-            if self.otp_client is not None:
+            if not c_pw and self.otp_client is not None:
                 self.prompter.print_line("[IMAP] Dang tu dong canh OTP dang nhap cho %s." % c_email)
             while True:
                 ans = self._prompt_with_auto_otp(

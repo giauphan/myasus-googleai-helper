@@ -3,6 +3,7 @@
 
 import imaplib
 import subprocess
+import sys
 import time
 
 from app.domain.models import OtpConfig
@@ -22,10 +23,54 @@ class WindowsClipboard:
 
 
 class ConsolePrompter:
-    """Interactive terminal prompt adapter."""
+    """Interactive terminal prompt adapter with optional non-blocking login detection on Windows."""
 
     def prompt(self, text: str) -> str:
         return input(text)
+
+    def prompt_until(self, text: str, stop_check=None, check_interval: float = 2.5) -> str:
+        if stop_check is None or sys.platform != "win32" or not sys.stdin or not sys.stdin.isatty():
+            return input(text)
+        try:
+            import msvcrt
+        except Exception:
+            return input(text)
+
+        sys.stdout.write(text)
+        sys.stdout.flush()
+        buf = []
+        last_chk = time.time()
+        while True:
+            while msvcrt.kbhit():
+                ch = msvcrt.getwch()
+                if ch == "\x03":
+                    raise KeyboardInterrupt
+                if ch in ("\r", "\n"):
+                    sys.stdout.write("\n")
+                    sys.stdout.flush()
+                    return "".join(buf)
+                if ch == "\x08":
+                    if buf:
+                        buf.pop()
+                        sys.stdout.write("\b \b")
+                        sys.stdout.flush()
+                elif ch in ("\x00", "\xe0"):
+                    if msvcrt.kbhit():
+                        msvcrt.getwch()
+                else:
+                    buf.append(ch)
+                    sys.stdout.write(ch)
+                    sys.stdout.flush()
+            if not buf and (time.time() - last_chk) >= max(1.0, float(check_interval)):
+                last_chk = time.time()
+                try:
+                    if stop_check():
+                        sys.stdout.write(" [auto]\n")
+                        sys.stdout.flush()
+                        return ""
+                except Exception:
+                    pass
+            time.sleep(0.08)
 
     def print_line(self, text: str) -> None:
         print(text, flush=True)
