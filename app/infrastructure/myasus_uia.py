@@ -1060,14 +1060,76 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
         }
         $mOk = $false
       }
-      $loginBtn = Find-WebElement $w '' '^登入$|^Login$|^Sign in$' $null $false
-      if ($loginBtn) { Scroll-WebIntoView $loginBtn }
+      if (-not ([System.Management.Automation.PSTypeName]'Win32Mouse').Type) {
+        Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public class Win32Mouse {
+    [DllImport("user32.dll")]
+    public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, int dwExtraInfo);
+    public const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+    public const uint MOUSEEVENTF_LEFTUP   = 0x0004;
+}
+"@
+      }
+
+      $loginBtn = Find-WebElement $w '' '登入|Login|Sign in' $null $false
+      if (-not $loginBtn) {
+        $loginBtn = Find-WebElement $w 'btnLogin|btnSignIn|btnSubmit|submit' '' $null $false
+      }
+
+      $clicked = $false
+      if ($loginBtn -and $mOk -and $pOk) {
+        Scroll-WebIntoView $loginBtn
+        Start-Sleep -Milliseconds 250
+
+        # 1. Try UIA InvokePattern first
+        try {
+          $invoke = $loginBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+          $invoke.Invoke()
+          $clicked = $true
+        } catch {}
+
+        # 2. Physical center-coordinate mouse click (reliable for WebView2 buttons)
+        if (-not $clicked) {
+          try {
+            $rect = $loginBtn.Current.BoundingRectangle
+            if ($rect.Width -le 0 -or $rect.Height -le 0) {
+              $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+              $parent = $walker.GetParent($loginBtn)
+              if ($parent) { $rect = $parent.Current.BoundingRectangle }
+            }
+
+            if ($rect.Width -gt 0 -and $rect.Height -gt 0) {
+              $cx = [int]($rect.Left + ($rect.Width / 2))
+              $cy = [int]($rect.Top + ($rect.Height / 2))
+              [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point($cx, $cy)
+              Start-Sleep -Milliseconds 80
+              [Win32Mouse]::mouse_event([Win32Mouse]::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+              Start-Sleep -Milliseconds 40
+              [Win32Mouse]::mouse_event([Win32Mouse]::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+              $clicked = $true
+            }
+          } catch {}
+        }
+
+        # 3. Last-resort fallback: focus and send Enter
+        if (-not $clicked) {
+          try {
+            $loginBtn.SetFocus()
+            Start-Sleep -Milliseconds 80
+            [System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
+            $clicked = $true
+          } catch {}
+        }
+      }
+
       $winName = ''
       try { $winName = $w.Current.Name } catch {}
-      $detail = ('win={0} mail={1} pw={2} remember={3}' -f $winName, $mOk, $pOk, $rOk)
+      $detail = ('win={0} mail={1} pw={2} remember={3} btn={4} clicked={5}' -f $winName, $mOk, $pOk, $rOk, [bool]$loginBtn, $clicked)
       Log ('UI_DETAIL=' + $detail)
       Log ('prepare_login: ' + $detail)
-      return ($mOk -and $pOk)
+      return ($mOk -and $pOk -and $clicked)
     }
     Start-Sleep -Milliseconds 400
   }
