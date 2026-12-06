@@ -37,6 +37,9 @@ class FileLogger:
         if not self.log_path:
             return
         try:
+            parent = os.path.dirname(self.log_path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
             with open(self.log_path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:

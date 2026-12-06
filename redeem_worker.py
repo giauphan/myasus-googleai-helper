@@ -27,7 +27,7 @@ from app.presentation.redeem_cli import run_redeem_cli
 
 HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
 STOP_FILE = os.path.join(HERE, "redeem.stop")
-LOG_FILE = os.path.join(HERE, "redeem_worker.log")
+LOG_FILE = os.path.join(HERE, "logs", "redeem_worker.log")
 ENGINE = os.path.join(HERE, "device_inject.py")
 DEFAULT_DEVICES_FILE = os.path.join(HERE, "devices.txt")
 DEFAULT_OUTPUT_CSV = os.path.join(HERE, "asus-gemini", "asus subscriptuon gemini.csv")

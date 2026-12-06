@@ -157,7 +157,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     default_state = os.path.join(base_dir, "device_state.json")
     default_accounts = os.path.join(base_dir, "accounts.json")
     default_gmail = os.path.join(base_dir, "accounts_config.json")
-    log_path = os.path.join(base_dir, "redeem_worker.log")
+    log_path = os.path.join(base_dir, "logs", "redeem_worker.log")
 
     ap = argparse.ArgumentParser(description="MyASUS 兑换 worker（UIA 自动化）")
     ap.add_argument("--cn", default="", help="Check Number，4 字符（省略时默认从 --input 批量读取）")

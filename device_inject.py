@@ -143,7 +143,7 @@ kernel32.CloseHandle.argtypes = [wt.HANDLE]
 EXE = "AsusMyASUS.exe"
 APP_ID = r"shell:AppsFolder\B9ECED6F.ASUSPCAssistant_qmba6cd70vzyy!App"
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_LOG = os.path.join(HERE, "inject.log")
+DEFAULT_LOG = os.path.join(HERE, "logs", "inject.log")
 CACHE_FILE = os.path.join(HERE, "inject_cache.json")
 
 log = logging.getLogger("inject")

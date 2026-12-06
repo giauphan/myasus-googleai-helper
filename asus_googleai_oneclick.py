@@ -416,7 +416,7 @@ class Guard(threading.Thread):
             log("守护：加载 device_inject.py 失败 %r（把它放在脚本同目录）" % (e,))
             return
         di.setup_logging(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                      "inject.log"), quiet=True)
+                                      "logs", "inject.log"), quiet=True)
         ns = self._ns()
         models = di.collect_models(ns)
         log("守护：注入序號 %s，机型锚点 %r" % (self.sn, models))
