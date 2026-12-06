@@ -9,7 +9,7 @@ from app.application.redeem_usecases import RedeemBatchService
 from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DEFAULT_WAIT_HOURS
 from app.domain.parsers import extract_google_offer_url
 from app.infrastructure.browser_history import BrowserHistoryOfferFinder
-from app.infrastructure.gmail_imap import ConsolePrompter, WindowsClipboard
+from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.memory_patcher import DeviceInjectSubprocessPatcher
 from app.infrastructure.myasus_uia import PS_TEMPLATE, PowerShellMyAsusUiDriver
 from app.infrastructure.storage import (
@@ -17,8 +17,10 @@ from app.infrastructure.storage import (
     CsvStatusReportStore,
     FileLogger,
     JsonAccountStore,
+    JsonDeviceStateStore,
     load_devices as _load_devices_entries,
     load_eligible_subs as _load_eligible,
+    load_otp_config,
     read_saved_activation_link,
 )
 from app.presentation.redeem_cli import run_redeem_cli

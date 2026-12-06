@@ -265,12 +265,7 @@ class AccountSwitcher:
         pw = (self.account_store.accounts.get(norm, {}).get("password") or "").strip()
         if pw:
             return pw
-        if (
-            self.default_password
-            and self.default_password != "ChangeMe_StrongPass!2026"
-            and self.managed_domain
-            and norm.endswith("@" + self.managed_domain)
-        ):
+        if self.default_password and self.default_password != "ChangeMe_StrongPass!2026":
             return self.default_password
         return ""
 

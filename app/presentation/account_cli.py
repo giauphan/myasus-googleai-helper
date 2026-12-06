@@ -86,11 +86,16 @@ def run_parallel_doctor(base_dir: str, config_path: str, accounts_path: str, max
         pool = JsonAccountStore(accounts_path, default_max_devices=max_devices)
         state_path = os.path.join(base_dir, "device_state.json")
         state = JsonDeviceStateStore(state_path) if os.path.exists(state_path) else None
+        cfg_pw = ""
+        if os.path.exists(config_path):
+            c = load_otp_config(config_path)
+            if c.default_account_password and c.default_account_password != "ChangeMe_StrongPass!2026":
+                cfg_pw = c.default_account_password
         active = [k for k, v in pool.accounts.items() if v.get("status", "active") == "active"]
-        missing_pw = [k for k in active if not v_pw(pool.accounts[k])]
+        missing_pw = [] if cfg_pw else [k for k in active if not v_pw(pool.accounts[k])]
         cand = pool.next_available_account(state_items=state.items if state else None, max_devices=max_devices)
         st = "WARN" if missing_pw else "OK"
-        return st, f"active={len(active)} open_slot={bool(cand)} missing_pw={missing_pw or 'none'}"
+        return st, f"active={len(active)} open_slot={bool(cand)} default_pw={bool(cfg_pw)} missing_pw={missing_pw or 'none'}"
 
     def v_pw(rec: dict) -> bool:
         return bool((rec.get("password") or "").strip())
