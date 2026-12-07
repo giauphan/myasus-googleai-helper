@@ -455,19 +455,29 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
 
     pool = JsonAccountStore(a.accounts, default_max_devices=a.max_devices)
     if a.list_products or a.delete_product or a.delete_all_products:
-        return _run_product_action(
-            base_dir=base_dir,
-            config_path=a.config,
-            pool=pool,
-            account_arg=a.account,
-            ticket_arg=a.ticket,
-            website=a.website,
-            list_products=a.list_products,
-            delete_product=a.delete_product,
-            delete_all=a.delete_all_products,
-            keep_sn=a.keep_sn,
-            dry_run=a.dry_run,
-        )
+        if proxy_ctrl is not None and proxy_ctrl.start():
+            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
+            print(f"[PROXY] Exit IP check: {'OK' if ok_ip else 'WARN'} ({ip_res})")
+        try:
+            rc_prod = _run_product_action(
+                base_dir=base_dir,
+                config_path=a.config,
+                pool=pool,
+                account_arg=a.account,
+                ticket_arg=a.ticket,
+                website=a.website,
+                list_products=a.list_products,
+                delete_product=a.delete_product,
+                delete_all=a.delete_all_products,
+                keep_sn=a.keep_sn,
+                dry_run=a.dry_run,
+            )
+            if proxy_ctrl is not None and proxy_ctrl.active:
+                proxy_ctrl.report_result(success=(rc_prod == 0), status_code=(200 if rc_prod == 0 else None))
+            return rc_prod
+        finally:
+            if proxy_ctrl is not None:
+                proxy_ctrl.stop()
 
     if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add):
         state_file = os.path.join(base_dir, "device_state.json")
@@ -509,8 +519,9 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         total = max(1, int(a.count or 1))
         prompter = ConsolePrompter()
         created = 0
-        if proxy_ctrl is not None:
-            proxy_ctrl.start()
+        if proxy_ctrl is not None and proxy_ctrl.start():
+            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
+            prompter.print_line("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
         try:
             for idx in range(total):
                 if idx > 0 and proxy_ctrl is not None and proxy_ctrl.active:
@@ -526,6 +537,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     ui=ui,
                     max_devices=a.max_devices,
                     custom_password=a.password,
+                    auto_confirm=True,
                 )
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=(rc == 0), status_code=(200 if rc == 0 else None))
