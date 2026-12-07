@@ -10,6 +10,7 @@ import time
 from app.application.account_usecases import create_account_interactive
 from app.domain.models import DEFAULT_MAX_DEVICES
 from app.domain.policies import normalize_email, normalize_sn
+from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_ticket_from_input
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
 from app.infrastructure.storage import (
@@ -132,6 +133,126 @@ def run_parallel_doctor(base_dir: str, config_path: str, accounts_path: str, max
     return 1 if has_err else 0
 
 
+def _resolve_aticket(explicit_ticket: str):
+    if explicit_ticket:
+        t = extract_ticket_from_input(explicit_ticket)
+        if t:
+            return t, "cli"
+        return "", "invalid-cli"
+    cdp = WebView2CdpClient()
+    t, src = cdp.extract_asus_ticket()
+    if t:
+        return t, src
+    return "", ""
+
+
+def _run_product_action(
+    *,
+    pool: JsonAccountStore,
+    ticket_arg: str,
+    website: str,
+    list_products: bool,
+    delete_product: str,
+    delete_all: bool,
+    keep_sn: str,
+    dry_run: bool,
+) -> int:
+    ticket, src = _resolve_aticket(ticket_arg)
+    if not ticket:
+        print(
+            "[ERR] Khong tim thay ASUS aticket (32-hex). Hay dang nhap MyASUS/account.asus.com (CDP port 9222) "
+            "hoac truyen --ticket <aticket|cookie|path_to_har>."
+        )
+        return 1
+
+    api = AsusProductsApiClient(website=website)
+    acc_email = ""
+    try:
+        info = api.get_login_info(ticket)
+        res_obj = info.get("Result") if isinstance(info, dict) else None
+        if isinstance(res_obj, dict):
+            login_info = res_obj.get("LoginInfo") or res_obj
+            if isinstance(login_info, dict):
+                acc_email = normalize_email(
+                    str(login_info.get("Account") or login_info.get("ASUSID") or login_info.get("Email") or "")
+                )
+    except Exception:
+        pass
+
+    print(f"[TICKET] source={src} ticket={ticket[:8]}...{ticket[-4:]} account={acc_email or '(unknown)'}")
+
+    if list_products or delete_all:
+        try:
+            products = api.list_products(ticket)
+        except Exception as exc:
+            print(f"[ERR] GetMyProducts failed: {exc}")
+            return 1
+        print(f"=== Registered Products ({len(products)}) ===")
+        if not products:
+            print("  (none)")
+        else:
+            for idx, item in enumerate(products, 1):
+                brand_lbl = "ROG" if item["brand_id"] == 1 else "ASUS"
+                print(f"  [{idx:2d}] {item['sn']:<16} {brand_lbl:<4} {item['model']}")
+        if list_products and not delete_all and not delete_product:
+            return 0
+    else:
+        products = []
+
+    target_sns = []
+    if delete_product:
+        for raw_sn in delete_product.replace(";", ",").split(","):
+            s = normalize_sn(raw_sn)
+            if s and s not in target_sns:
+                target_sns.append(s)
+    elif delete_all:
+        keep_set = {normalize_sn(x) for x in keep_sn.replace(";", ",").split(",") if normalize_sn(x)}
+        for item in products:
+            s = normalize_sn(item.get("sn") or "")
+            if s and s not in keep_set and s not in target_sns:
+                target_sns.append(s)
+
+    if not target_sns:
+        print("[INFO] Khong co SN nao can xoa.")
+        return 0
+
+    deleted_ok = []
+    failed = []
+    for sn in target_sns:
+        if dry_run:
+            print(f"  [DRY-RUN] Would delete SN={sn}")
+            continue
+        try:
+            ok, resp = api.delete_product(ticket, sn)
+        except Exception as exc:
+            print(f"  [FAIL] SN={sn}: {exc}")
+            failed.append(sn)
+            continue
+        if ok:
+            print(f"  [OK  ] Deleted SN={sn} (StatusCode={resp.get('StatusCode')}, Message={resp.get('Message')})")
+            deleted_ok.append(sn)
+        else:
+            print(f"  [FAIL] SN={sn}: {resp}")
+            failed.append(sn)
+
+    if deleted_ok:
+        changed = False
+        for email_key, rec in pool.accounts.items():
+            if acc_email and normalize_email(email_key) != acc_email:
+                continue
+            devs = rec.get("devices") or []
+            new_devs = [d for d in devs if normalize_sn(d) not in set(deleted_ok)]
+            if len(new_devs) != len(devs):
+                rec["devices"] = new_devs
+                changed = True
+        if changed:
+            pool.save()
+            print(f"[SYNC] Updated {pool.path}: removed {len(deleted_ok)} deleted SN(s) from local pool.")
+
+    print(f"Summary: deleted={len(deleted_ok)}, failed={len(failed)}" + (" (dry-run)" if dry_run else ""))
+    return 0 if not failed else 1
+
+
 def run_account_cli(default_config_file: str, default_accounts_file: str, argv=None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -150,6 +271,13 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--count", type=int, default=1, help="So tai khoan ASUS can tao lien tiep khi dung --create-account (mac dinh 1)")
     ap.add_argument("--add", default="", help="Them thu cong mot tai khoan ASUS co san vao pool (email)")
     ap.add_argument("--password", default="", help="Mat khau cho --add hoac --create-account")
+    ap.add_argument("--list-products", action="store_true", help="Liet ke cac SN da dang ky tren tai khoan ASUS (GetMyProducts)")
+    ap.add_argument("--delete-product", default="", help="Xoa 1 hoac nhieu SN khoi tai khoan ASUS (vd: SN1,SN2)")
+    ap.add_argument("--delete-all-products", action="store_true", help="Xoa toan bo SN da dang ky tren tai khoan ASUS")
+    ap.add_argument("--keep-sn", default="", help="Giu lai cac SN nay khi dung --delete-all-products (vd: SN1,SN2)")
+    ap.add_argument("--ticket", default="", help="ASUS aticket 32-hex (hoac cookie / duong dan file .har); bo trong de tu lay qua WebView2 CDP")
+    ap.add_argument("--website", default="vn", help="Ma website ASUS cho GetMyProducts (mac dinh: vn)")
+    ap.add_argument("--dry-run", action="store_true", help="Chi xem truoc danh sach SN se xoa, khong goi DeleteMyRegProduct")
     a = ap.parse_args(argv)
 
     base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
@@ -157,6 +285,18 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         return run_parallel_doctor(base_dir, a.config, a.accounts, a.max_devices)
 
     pool = JsonAccountStore(a.accounts, default_max_devices=a.max_devices)
+    if a.list_products or a.delete_product or a.delete_all_products:
+        return _run_product_action(
+            pool=pool,
+            ticket_arg=a.ticket,
+            website=a.website,
+            list_products=a.list_products,
+            delete_product=a.delete_product,
+            delete_all=a.delete_all_products,
+            keep_sn=a.keep_sn,
+            dry_run=a.dry_run,
+        )
+
     if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add):
         state_file = os.path.join(base_dir, "device_state.json")
         state_items = JsonDeviceStateStore(state_file).items if os.path.exists(state_file) else None

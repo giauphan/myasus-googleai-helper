@@ -785,3 +785,85 @@ class WebView2CdpClient:
                     return True
             time.sleep(0.4)
         return None
+
+    def extract_asus_ticket(self) -> Tuple[str, str]:
+        """Extract 32-hex ASUS SSO aticket from live WebView2 CDP cookies or storage."""
+        targets = self.list_targets(timeout=1.2)
+        if not targets:
+            return "", ""
+
+        hex32_re = re.compile(r"^[0-9a-fA-F]{32}$")
+        ticket_name_re = re.compile(r"(?:aticket|asus_ticket|a_ticket|ticket|memberid)", re.I)
+
+        # 1. Try CDP Storage.getCookies / Network.getAllCookies across any attachable target
+        for t in targets:
+            ws_url = t.get("webSocketDebuggerUrl") or ""
+            if not ws_url:
+                continue
+            for method in ("Storage.getCookies", "Network.getAllCookies"):
+                try:
+                    res = _cdp_rpc(ws_url, method, {}, timeout=4.0)
+                except Exception:
+                    continue
+                cookies = res.get("cookies") if isinstance(res, dict) else None
+                if not isinstance(cookies, list):
+                    continue
+                for c in cookies:
+                    if not isinstance(c, dict):
+                        continue
+                    dom = (c.get("domain") or "").lower()
+                    name = str(c.get("name") or "")
+                    val = str(c.get("value") or "").strip()
+                    if "asus.com" not in dom:
+                        continue
+                    if ticket_name_re.search(name) and hex32_re.match(val):
+                        return val.lower(), f"cdp:{method}:{name}@{dom}"
+
+        # 2. Fallback: inspect document.cookie / localStorage / sessionStorage / URL on asus.com pages
+        for t in targets:
+            ws_url = t.get("webSocketDebuggerUrl") or ""
+            url = (t.get("url") or "").lower()
+            if not ws_url or "asus.com" not in url:
+                continue
+            try:
+                found = self._eval_js(
+                    ws_url,
+                    """
+                    (() => {
+                      const hex32 = /^[0-9a-fA-F]{32}$/;
+                      const keyRe = /(aticket|asus_ticket|a_ticket|ticket|memberid)/i;
+                      const scanPairs = (pairs, src) => {
+                        for (const [k, v] of pairs) {
+                          const s = String(v || '').trim();
+                          if (keyRe.test(String(k || '')) && hex32.test(s)) return { ticket: s.toLowerCase(), src: src + ':' + k };
+                          const m = s.match(/(?:aticket|ticket|memberid)["'=:\\s]+([0-9a-fA-F]{32})/i);
+                          if (m) return { ticket: m[1].toLowerCase(), src: src + ':' + k };
+                        }
+                        return null;
+                      };
+                      const cookiePairs = (document.cookie || '').split(';').map(p => {
+                        const i = p.indexOf('=');
+                        return i > 0 ? [p.slice(0, i).trim(), decodeURIComponent(p.slice(i + 1).trim())] : ['', ''];
+                      });
+                      let hit = scanPairs(cookiePairs, 'cookie');
+                      if (hit) return hit;
+                      try {
+                        hit = scanPairs(Object.entries(localStorage), 'localStorage');
+                        if (hit) return hit;
+                      } catch (_) {}
+                      try {
+                        hit = scanPairs(Object.entries(sessionStorage), 'sessionStorage');
+                        if (hit) return hit;
+                      } catch (_) {}
+                      const uMatch = (location.href || '').match(/(?:aticket|ticket|memberID)=([0-9a-fA-F]{32})/i);
+                      if (uMatch) return { ticket: uMatch[1].toLowerCase(), src: 'url' };
+                      return null;
+                    })()
+                    """,
+                    timeout=4.0,
+                )
+                if isinstance(found, dict) and found.get("ticket"):
+                    return str(found["ticket"]).lower(), f"cdp:dom:{found.get('src', 'js')}"
+            except Exception:
+                continue
+        return "", ""
