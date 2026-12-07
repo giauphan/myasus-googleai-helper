@@ -2413,6 +2413,18 @@ class PowerShellMyAsusUiDriver:
     def prepare_login_form(self, email_addr: str, password: str = ""):
         cdp_res = self.cdp.prepare_login_form(email_addr, password)
         if cdp_res is not None and cdp_res[0]:
+            det = cdp_res[1] or ""
+            # If CDP filled & clicked but the login form stayed open with no page error,
+            # also try the Windows UIA submit path (InvokePattern / PostMessage click on WebView2 HWND).
+            if password and "submitted=false" in det and " err=" not in det:
+                rc_uia, acct_uia, det_uia = self._run_helper_cmd(
+                    ["-prepareLoginOnly"],
+                    timeout=50,
+                    extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
+                )
+                if rc_uia == 0:
+                    return True, (acct_uia or f"{det}; uia={det_uia or 'ok'}")
+                return True, f"{det}; uia_rc={rc_uia}({det_uia or '-'})"
             return cdp_res
         rc, acct, detail = self._run_helper_cmd(
             ["-prepareLoginOnly"],
