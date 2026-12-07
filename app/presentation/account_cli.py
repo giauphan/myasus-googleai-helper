@@ -151,9 +151,10 @@ def _extract_email_from_login_info(info: dict) -> str:
     if isinstance(res_obj, dict):
         login_info = res_obj.get("LoginInfo") or res_obj
         if isinstance(login_info, dict):
-            return normalize_email(
-                str(login_info.get("Account") or login_info.get("ASUSID") or login_info.get("Email") or "")
-            )
+            for key in ("Email", "ASUSID", "Account"):
+                val = normalize_email(str(login_info.get(key) or ""))
+                if "@" in val:
+                    return val
     return ""
 
 
@@ -327,22 +328,37 @@ def _run_product_action(
         if os.path.exists(state_file):
             state_store = JsonDeviceStateStore(state_file)
             reset_sns = []
+            kept_redeemed = []
+            state_dirty = False
             for sn in deleted_ok:
                 rec = state_store.items.get(sn)
                 if not rec:
                     continue
                 if rec.get("status") == "redeemed":
-                    # Keep redeemed activation link in state, only clear account binding if needed
+                    # Keep redeemed status & link cached so redeem_worker never re-adds it to another account,
+                    # but clear old registration binding so playgamelade7 stays cleared (0/2).
+                    if rec.get("registered") or rec.get("account"):
+                        rec["registered"] = False
+                        rec["account"] = ""
+                        state_dirty = True
+                    kept_redeemed.append(sn)
                     continue
                 if effective_acc and rec.get("account") and normalize_email(rec.get("account")) != effective_acc:
                     continue
                 del state_store.items[sn]
                 reset_sns.append(sn)
-            if reset_sns:
+                state_dirty = True
+            if state_dirty:
                 state_store.save()
+            if reset_sns:
                 print(
                     f"[SYNC] Reset {len(reset_sns)} SN(s) in {state_file} back to 'new' "
                     f"so redeem_worker.py will re-register them on fresh accounts: {', '.join(reset_sns)}"
+                )
+            if kept_redeemed:
+                print(
+                    f"[SYNC] Kept {len(kept_redeemed)} already-redeemed SN(s) cached as 'redeemed' "
+                    f"(will NOT be added to any other account): {', '.join(kept_redeemed)}"
                 )
 
     print(f"Summary: deleted={len(deleted_ok)}, failed={len(failed)}" + (" (dry-run)" if dry_run else ""))
