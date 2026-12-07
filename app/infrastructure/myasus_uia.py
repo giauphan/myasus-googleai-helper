@@ -49,6 +49,7 @@ public static class WinClick {
     public static bool Background = true;
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, uint dwData, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
     [DllImport("user32.dll")] static extern bool ShowWindowAsync(IntPtr hWnd, int nCmdShow);
@@ -112,12 +113,23 @@ public static class WinClick {
     }
     public static void ClickAt(IntPtr hwnd, int x, int y) {
         if (Background) { PostClick(hwnd, x, y); return; }
-        if (hwnd != IntPtr.Zero) { SetForegroundWindow(hwnd); System.Threading.Thread.Sleep(120); }
+        RealClickAt(hwnd, x, y);
+    }
+    public static void RealClickAt(IntPtr hwnd, int x, int y) {
+        POINT oldPt;
+        bool hasOld = GetCursorPos(out oldPt);
+        if (hwnd != IntPtr.Zero) {
+            ShowWindowAsync(hwnd, 9); // SW_RESTORE
+            SetForegroundWindow(hwnd);
+            System.Threading.Thread.Sleep(160);
+        }
         SetCursorPos(x, y);
-        System.Threading.Thread.Sleep(60);
+        System.Threading.Thread.Sleep(70);
         mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
-        System.Threading.Thread.Sleep(40);
+        System.Threading.Thread.Sleep(50);
         mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        System.Threading.Thread.Sleep(60);
+        if (hasOld) { SetCursorPos(oldPt.X, oldPt.Y); }
     }
 }
 "@
@@ -1298,6 +1310,25 @@ function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '
         }
       } catch {}
     }
+    # Final fallback: if background clicks/PostEnter didn't submit, perform a real OS mouse click on the submit button
+    $stillAfterEnter = ($watchEditEl -and (Is-Visible $watchEditEl))
+    if ($stillAfterEnter -and $btn -and $w) {
+      try {
+        Scroll-WebIntoView $btn
+        Start-Sleep -Milliseconds 150
+        $hwndReal = Get-WindowHwnd $w
+        $rbReal = $btn.Current.BoundingRectangle
+        if ($rbReal.Width -le 4 -or $rbReal.Height -le 4) {
+          $pReal = $TW.GetParent($btn)
+          if ($pReal) { $rbReal = $pReal.Current.BoundingRectangle }
+        }
+        if ($hwndReal -ne [IntPtr]::Zero -and $rbReal.Width -gt 2 -and $rbReal.Height -gt 2 -and (-not [double]::IsInfinity($rbReal.Left)) -and (-not [double]::IsNaN($rbReal.Left))) {
+          [WinClick]::RealClickAt($hwndReal, [int]($rbReal.Left + $rbReal.Width / 2), [int]($rbReal.Top + $rbReal.Height / 2))
+          $clicked = $true
+          Start-Sleep -Milliseconds 600
+        }
+      } catch {}
+    }
   }
 
   $wPost = Get-Win
@@ -2420,16 +2451,24 @@ class PowerShellMyAsusUiDriver:
                 rc_uia, acct_uia, det_uia = self._run_helper_cmd(
                     ["-prepareLoginOnly"],
                     timeout=50,
-                    extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
+                    extra_env={
+                        "MYASUS_TARGET_EMAIL": email_addr or "",
+                        "MYASUS_TARGET_PASSWORD": password or "",
+                        "MYASUS_FOREGROUND_INPUT": "1",
+                    },
                 )
                 if rc_uia == 0:
-                    return True, (acct_uia or f"{det}; uia={det_uia or 'ok'}")
-                return True, f"{det}; uia_rc={rc_uia}({det_uia or '-'})"
+                    return True, (acct_uia or f"{det}; uia_real={det_uia or 'ok'}")
+                return True, f"{det}; uia_real_rc={rc_uia}({det_uia or '-'})"
             return cdp_res
         rc, acct, detail = self._run_helper_cmd(
             ["-prepareLoginOnly"],
             timeout=50,
-            extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
+            extra_env={
+                "MYASUS_TARGET_EMAIL": email_addr or "",
+                "MYASUS_TARGET_PASSWORD": password or "",
+                "MYASUS_FOREGROUND_INPUT": "1",
+            },
         )
         if rc == 0:
             return True, (acct or detail)

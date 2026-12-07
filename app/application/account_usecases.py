@@ -463,65 +463,28 @@ class AccountSwitcher:
             self._touch_account(owner, max_per_account)
             return owner, True
 
-        if pw and prepped:
+        if pw:
+            if not prepped:
+                self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (owner, ui_detail or "-"))
+                prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
             auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
             if auto_acc == owner:
                 self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
                 self._touch_account(owner, max_per_account)
                 return owner, True
+            self.logger.log(
+                "[WARN] Khong the tu dong dang nhap tai khoan cu '%s' sau khi da click that (%s) -> bo qua SN=%s."
+                % (owner, ui_detail or "timeout", sn)
+            )
+            self._skipped_owners.add(owner)
+            return normalize_email(self.ui.probe_current_account()), False
 
-        self.prompter.print_line("\n=== CHUYEN VE TAI KHOAN CU CHO %s ===" % sn)
-        self.prompter.print_line("Can dang nhap lai tai khoan : %s" % owner)
-        if pw:
-            self.clipboard.copy(pw)
-        elif self.clipboard.copy(owner):
-            self.prompter.print_line("[CLIPBOARD] Da copy email vao clipboard (go 'pw:<mat_khau>' de luu & tu dien password).")
-        if prepped:
-            self.prompter.print_line("[MyASUS] Da tu dien Email%s (%s)." % (
-                " + Password + Remember me" if pw else " + Remember me", ui_detail or "OK"))
-        elif ui_detail:
-            self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
-        if not pw and self.otp_client is not None:
-            self.prompter.print_line("[IMAP] Dang tu dong canh OTP dang nhap cho %s." % owner)
-
-        while True:
-            hint_opts = "go 'otp' quet OTP, 'skip' bo qua" if pw else "go 'otp' quet OTP, 'pw:<pass>' dien pass, 'skip' bo qua"
-            raw_ans = self._prompt_with_auto_otp(
-                owner,
-                "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (%s): " % (owner, hint_opts),
-                otp_cursor,
-            ).strip()
-            low_ans = raw_ans.lower()
-            if low_ans == "skip":
-                self._skipped_owners.add(owner)
-                return normalize_email(self.ui.probe_current_account()), False
-            if low_ans == "otp":
-                self._fetch_and_fill_login_otp(owner, otp_cursor)
-                continue
-            if raw_ans.startswith("pw:") and len(raw_ans) > 3:
-                pw = raw_ans[3:].strip()
-                self.account_store.add_or_update(owner, password=pw)
-                self.clipboard.copy(pw)
-                otp_cursor = self._snapshot_otp_cursor()
-                ok_fill, det = self.ui.prepare_login_form(owner, pw)
-                self.prompter.print_line("[OK] Da luu password cho %s va %s (%s)." % (
-                    owner, "tu dien & bam 登入 tren MyASUS" if ok_fill else "copy vao clipboard", det or "OK"))
-                if ok_fill:
-                    auto_after_pw = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
-                    if auto_after_pw == owner:
-                        self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
-                        self._touch_account(owner, max_per_account)
-                        return owner, True
-                continue
-            cur2 = normalize_email(self.ui.probe_current_account())
-            if cur2 == owner or low_ans == "force":
-                resolved = cur2 or owner
-                self._touch_account(resolved, max_per_account)
-                return resolved, True
-            if cur2 and cur2 != owner:
-                self.prompter.print_line("[WARN] MyASUS dang dang nhap '%s', khong phai '%s'!" % (cur2, owner))
-            else:
-                self.prompter.print_line("[WARN] Chua thay '%s' dang nhap tren MyASUS (bam '登入' & dong popup Remember ID, hoac go 'force' / 'skip')." % owner)
+        self.logger.log(
+            "[WARN] Tai khoan cu '%s' chua co mat khau trong accounts.json -> bo qua SN=%s (them password vao accounts.json de tu dong dang nhap)."
+            % (owner, sn)
+        )
+        self._skipped_owners.add(owner)
+        return normalize_email(self.ui.probe_current_account()), False
 
     def _rotate_to_fresh_account(self, sn: str, cur: str, *, max_per_account: int) -> Tuple[str, bool]:
         used_n = count_account_devices(self.account_store.accounts, cur, state_items=self.state_store.items) if cur else 0
@@ -542,50 +505,24 @@ class AccountSwitcher:
                 self._touch_account(c_email, max_per_account)
                 return c_email, True
 
-            if c_pw and prepped:
+            if c_pw:
+                if not prepped:
+                    self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (c_email, ui_detail or "-"))
+                    prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
                 auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor, password=c_pw)
                 if auto_acc2 == normalize_email(c_email):
                     self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
                     self._touch_account(c_email, max_per_account)
                     return normalize_email(c_email), True
-
-            cnt = count_account_devices(self.account_store.accounts, c_email, state_items=self.state_store.items)
-            self.prompter.print_line("\n=== CHUYEN SANG TAI KHOAN CON TRONG SLOT ===")
-            self.prompter.print_line("Email   : %s (%d/%d may)" % (c_email, cnt, max_per_account))
-            if c_pw:
-                self.clipboard.copy(c_pw)
+                self.logger.log(
+                    "[WARN] Khong the tu dong dang nhap tai khoan '%s' sau khi da click that (%s) -> chuyen sang tao tai khoan moi."
+                    % (c_email, ui_detail or "timeout")
+                )
             else:
-                self.clipboard.copy(c_email)
-            if prepped:
-                self.prompter.print_line("[MyASUS] Da tu dien Email%s (%s)." % (
-                    " + Password + Remember me" if c_pw else " + Remember me", ui_detail or "OK"))
-            elif ui_detail:
-                self.prompter.print_line("[MyASUS UI] %s" % ui_detail)
-            if not c_pw and self.otp_client is not None:
-                self.prompter.print_line("[IMAP] Dang tu dong canh OTP dang nhap cho %s." % c_email)
-            while True:
-                ans = self._prompt_with_auto_otp(
-                    c_email,
-                    "Bam '登入' cho '%s' tren MyASUS roi nhan [Enter] (go 'otp' quet lai OTP, 'skip' de bo qua): " % c_email,
-                    otp_cursor,
-                ).strip().lower()
-                if ans == "skip":
-                    return normalize_email(self.ui.probe_current_account()), False
-                if ans == "otp":
-                    self._fetch_and_fill_login_otp(c_email, otp_cursor)
-                    continue
-                cur2 = normalize_email(self.ui.probe_current_account())
-                if cur2 and can_account_accept_device(
-                    self.account_store.accounts, cur2, sn,
-                    state_items=self.state_store.items, max_devices=max_per_account,
-                    default_max_devices=self.account_store.default_max_devices,
-                ):
-                    self._touch_account(cur2, max_per_account)
-                    return cur2, True
-                if ans == "force":
-                    self._touch_account(c_email, max_per_account)
-                    return c_email, True
-                self.prompter.print_line("[WARN] Chua thay tai khoan hop le dang nhap (hien tai: %s). Hoan tat dang nhap roi Enter, hoac go 'force'/'skip'." % (cur2 or "chua dang nhap"))
+                self.logger.log(
+                    "[WARN] Tai khoan '%s' chua co mat khau trong accounts.json -> chuyen sang tao tai khoan moi."
+                    % c_email
+                )
 
         if cur:
             self.ui.logout_current_account()
