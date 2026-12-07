@@ -2382,14 +2382,18 @@ class PowerShellMyAsusUiDriver:
         return rc, acct
 
     def probe_sso_state(self):
+        # Always check the real MyASUS User Center account first so a stale/cached
+        # account.asus.com WebView2 target can never mask an already-logged-in session.
+        _, acct, detail = self._run_helper_cmd(["-probeAccountOnly"])
+        if acct:
+            return acct, "none"
         cdp_state = self.cdp.get_sso_view_state()
         if cdp_state in ("login", "signup", "otp"):
             return "", ("otp" if cdp_state == "otp" else "login")
-        _, acct, detail = self._run_helper_cmd(["-probeAccountOnly"])
         sso_state = "none"
         if detail.startswith("sso:"):
             sso_state = detail.split(":", 1)[1].strip() or "none"
-        return acct, sso_state
+        return "", sso_state
 
     def probe_current_account(self) -> str:
         acct, _ = self.probe_sso_state()
@@ -2433,7 +2437,12 @@ class PowerShellMyAsusUiDriver:
             timeout=55,
             extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
         )
-        return rc == 0, (acct or detail)
+        if rc == 0 or detail == "EMAIL_EXISTS":
+            return rc == 0, (acct or detail)
+        cdp_retry = self.cdp.prepare_register_form(email_addr, password)
+        if cdp_retry is not None and (cdp_retry[0] or cdp_retry[1] == "EMAIL_EXISTS"):
+            return cdp_retry
+        return False, (acct or detail)
 
     def fill_otp_code(self, code: str) -> bool:
         cdp_ok = self.cdp.fill_otp_code(code)

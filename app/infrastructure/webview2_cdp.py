@@ -502,7 +502,7 @@ class WebView2CdpClient:
             }}
             return true;
           }});
-          let btnX = 0, btnY = 0;
+          let btnX = 0, btnY = 0, btnInfo = '';
           if (btn) {{
             btn.scrollIntoView({{ block: 'center' }});
             await sleep(160);
@@ -511,6 +511,8 @@ class WebView2CdpClient:
               btnX = Math.round(r.left + r.width / 2);
               btnY = Math.round(r.top + r.height / 2);
             }}
+            const hit = (btnX > 0 && btnY > 0) ? document.elementFromPoint(btnX, btnY) : null;
+            btnInfo = `${{btn.tagName}}#${{btn.id || ''}}@${{btnX}},${{btnY}}/${{hit ? hit.tagName : 'none'}}`;
           }}
           const hasCaptcha = Array.from(document.querySelectorAll('iframe')).some(f => isVis(f) && /recaptcha|captcha/i.test(f.src || '') && f.getBoundingClientRect().height > 120);
           return {{
@@ -520,6 +522,7 @@ class WebView2CdpClient:
             hasBtn: !!btn,
             btnX,
             btnY,
+            btnInfo,
             hasCaptcha,
           }};
         }})()
@@ -535,17 +538,58 @@ class WebView2CdpClient:
           };
           const pw = document.querySelector('#txtPassword1');
           const stillOnLogin = isVis(pw) && !pw.disabled;
-          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
+          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], [class*="alert"], #pnlMsg'));
           let err = '';
           for (const n of nodes) {
             if (!isVis(n)) continue;
             const t = (n.textContent || '').trim();
-            if (t && t.length <= 160 && /錯誤|不正確|失敗|鎖定|error|invalid|incorrect|failed|ParameterIsRequired/i.test(t)) {
+            if (t && t.length <= 160 && /錯誤|有誤|不正確|失敗|鎖定|請輸入|驗證|頻繁|無法|超過|error|invalid|incorrect|failed|required|ParameterIsRequired/i.test(t)) {
               err = t;
               break;
             }
           }
           return { stillOnLogin, err };
+        })()
+        """
+        js_login_js_click = """
+        (() => {
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 8 || r.height <= 8) return false;
+            const st = getComputedStyle(el);
+            return st.visibility !== 'hidden' && st.display !== 'none';
+          };
+          const pwAnchor = document.querySelector('#txtPassword1');
+          const pwRect = pwAnchor ? pwAnchor.getBoundingClientRect() : null;
+          const btn = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {
+            if (!isVis(e) || e.disabled) return false;
+            const t = ((e.textContent || e.value || '')).trim();
+            if (/Google|Facebook|Apple|Microsoft|LINE|WeChat|微博|一次性|忘記|Forgot|立即註冊|馬上加入|Sign\\s*up|Register/i.test(t)) return false;
+            if (!/^(登入|登\\s*入|登录|登\\s*录|Login|Log\\s*in|Sign\\s*in|下一步|Next|Continue)$/i.test(t) &&
+                !/^(btnLogin|btnSignIn|btnSubmit|loginBtn|submitBtn)$/i.test(e.id || '')) return false;
+            if (pwRect && pwRect.height > 2) {
+              const br = e.getBoundingClientRect();
+              if (br.bottom < pwRect.top - 8) return false;
+            }
+            return true;
+          });
+          if (btn) {
+            btn.scrollIntoView({ block: 'center' });
+            btn.focus();
+            for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+              btn.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window }));
+            }
+            btn.click();
+            return 'btn_clicked';
+          }
+          if (pwAnchor && isVis(pwAnchor) && !pwAnchor.disabled) {
+            const frm = pwAnchor.closest('form');
+            if (frm && typeof frm.requestSubmit === 'function') {
+              try { frm.requestSubmit(); return 'form_submitted'; } catch (_) {}
+            }
+          }
+          return 'none';
         })()
         """
         best_detail = ""
@@ -561,59 +605,70 @@ class WebView2CdpClient:
                 has_btn = bool(out.get("hasBtn"))
                 btn_x = float(out.get("btnX") or 0)
                 btn_y = float(out.get("btnY") or 0)
+                btn_info = str(out.get("btnInfo") or "")
                 has_captcha = bool(out.get("hasCaptcha"))
                 clicked = False
                 submitted = False
                 login_err = ""
+                click_mode = "none"
+
+                def _poll_login_transition(polls: int = 6) -> bool:
+                    nonlocal login_err
+                    for _ in range(polls):
+                        time.sleep(0.3)
+                        try:
+                            st = self._eval_js(ws_url, js_login_status, timeout=3.5)
+                        except Exception:
+                            return True
+                        if isinstance(st, dict):
+                            if st.get("err"):
+                                login_err = str(st.get("err"))
+                            if not st.get("stillOnLogin"):
+                                return True
+                            if login_err:
+                                return False
+                    return False
 
                 if m_ok and p_ok and password and not has_captcha:
-                    for click_try in range(2):
-                        if has_btn and btn_x > 0 and btn_y > 0:
-                            clicked = self._dispatch_trusted_click(ws_url, btn_x, btn_y)
-                            if not clicked:
-                                try:
-                                    self._eval_js(
-                                        ws_url,
-                                        "(() => { const b = Array.from(document.querySelectorAll('button, a, input[type=\"submit\"], [role=\"button\"]')).find(e => /^(登入|登\\s*入|登录|Login|Log\\s*in|Sign\\s*in)$/i.test(((e.textContent||e.value||'')).trim())); if (b) { b.click(); return true; } return false; })()",
-                                        timeout=4.0,
-                                    )
-                                    clicked = True
-                                except Exception:
-                                    pass
-                        elif click_try == 1:
-                            try:
-                                self._eval_js(ws_url, "(() => { const p = document.querySelector('#txtPassword1'); if (p) p.focus(); })()", timeout=3.0)
-                            except Exception:
-                                pass
-                            clicked = self._dispatch_trusted_enter(ws_url) or clicked
+                    # Step 1: Try real Chromium-trusted CDP mouse click (works for reCAPTCHA v3 / isTrusted handlers)
+                    if has_btn and btn_x > 0 and btn_y > 0:
+                        if self._dispatch_trusted_click(ws_url, btn_x, btn_y):
+                            clicked = True
+                            click_mode = "cdp_mouse"
+                            submitted = _poll_login_transition(5)
 
-                        for _ in range(8):
-                            time.sleep(0.3)
-                            try:
-                                st = self._eval_js(ws_url, js_login_status, timeout=3.5)
-                            except Exception:
-                                submitted = True
-                                break
-                            if isinstance(st, dict):
-                                if st.get("err"):
-                                    login_err = str(st.get("err"))
-                                if not st.get("stillOnLogin"):
-                                    submitted = True
-                                    break
-                        if submitted or login_err:
-                            break
-                        if click_try == 0 and not submitted:
-                            try:
-                                self._eval_js(ws_url, "(() => { const p = document.querySelector('#txtPassword1'); if (p) p.focus(); })()", timeout=3.0)
-                                self._dispatch_trusted_enter(ws_url)
-                            except Exception:
-                                pass
+                    # Step 2: If unfocused WebView2 swallowed Input.dispatchMouseEvent, fall back to JS el.click()
+                    if not submitted and not login_err:
+                        try:
+                            js_res = self._eval_js(ws_url, js_login_js_click, timeout=5.0)
+                            if js_res and js_res != "none":
+                                clicked = True
+                                click_mode = str(js_res)
+                                submitted = _poll_login_transition(7)
+                        except Exception:
+                            submitted = True
+
+                    # Step 3: Last-resort form.requestSubmit() + trusted Enter on #txtPassword1
+                    if not submitted and not login_err:
+                        try:
+                            self._eval_js(
+                                ws_url,
+                                "(() => { const p = document.querySelector('#txtPassword1'); if (p) { p.focus(); const f = p.closest('form'); if (f && f.requestSubmit) { try { f.requestSubmit(); } catch(_) {} } } })()",
+                                timeout=4.0,
+                            )
+                            self._dispatch_trusted_enter(ws_url)
+                            clicked = True
+                            click_mode = "enter_submit"
+                            submitted = _poll_login_transition(6)
+                        except Exception:
+                            submitted = True
 
                 err_tag = f" err={login_err}" if login_err else ""
+                dbg_tag = f" mode={click_mode}" + (f" target={btn_info}" if (not submitted and btn_info) else "")
                 det = (
                     f"cdp verified mail={str(m_ok).lower()} pw={str(p_ok).lower()} "
                     f"remember={str(r_ok).lower()} btn={str(has_btn).lower()} "
-                    f"clicked={str(clicked).lower()} submitted={str(submitted).lower()}{err_tag}"
+                    f"clicked={str(clicked).lower()} submitted={str(submitted).lower()}{dbg_tag}{err_tag}"
                 )
                 ok = m_ok and p_ok and (not password or clicked)
                 if ok:
@@ -913,6 +968,21 @@ class WebView2CdpClient:
             submitted = False
             last_err = ""
 
+            js_reg_js_click = """
+            (() => {
+              const btn = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
+                e => !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
+              );
+              if (!btn) return false;
+              btn.scrollIntoView({ block: 'center' });
+              btn.focus();
+              for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {
+                btn.dispatchEvent(new MouseEvent(evType, { bubbles: true, cancelable: true, view: window }));
+              }
+              btn.click();
+              return true;
+            })()
+            """
             if has_btn and m_ok and p1_ok and p2_ok and bday_ok and ag_ok:
                 for sub_try in range(2):
                     if sub_try > 0:
@@ -923,7 +993,7 @@ class WebView2CdpClient:
                     if btn_x > 0 and btn_y > 0:
                         clicked = self._dispatch_trusted_click(ready_ws, btn_x, btn_y) or clicked
                     st = None
-                    for _ in range(8):
+                    for _ in range(5):
                         time.sleep(0.3)
                         try:
                             st = self._eval_js(ready_ws, js_reg_status, timeout=4.0)
@@ -937,6 +1007,28 @@ class WebView2CdpClient:
                                 submitted = True
                                 break
                             last_err = str(st.get("err") or "")
+                    # If unfocused WebView2 swallowed trusted mouse event, fall back to JS el.click()
+                    if not submitted and not (isinstance(st, dict) and st.get("paramReq")):
+                        try:
+                            if self._eval_js(ready_ws, js_reg_js_click, timeout=4.0):
+                                clicked = True
+                        except Exception:
+                            submitted = True
+                        if not submitted:
+                            for _ in range(6):
+                                time.sleep(0.3)
+                                try:
+                                    st = self._eval_js(ready_ws, js_reg_status, timeout=4.0)
+                                except Exception:
+                                    submitted = True
+                                    break
+                                if isinstance(st, dict):
+                                    if st.get("dup"):
+                                        return False, "EMAIL_EXISTS"
+                                    if not st.get("stillOnSignup"):
+                                        submitted = True
+                                        break
+                                    last_err = str(st.get("err") or "")
                     if submitted:
                         break
                     if not (isinstance(st, dict) and st.get("paramReq")):
@@ -1070,7 +1162,16 @@ class WebView2CdpClient:
                     by = float(res.get("btnY") or 0)
                     if res.get("hasBtn") and bx > 0 and by > 0:
                         self._dispatch_trusted_click(ws_url, bx, by)
-                        time.sleep(0.5)
+                        time.sleep(0.6)
+                        # If unfocused WebView2 swallowed trusted click, also trigger JS click on submit button
+                        try:
+                            self._eval_js(
+                                ws_url,
+                                "(() => { const b = Array.from(document.querySelectorAll('button, a, input[type=\"submit\"], [role=\"button\"]')).find(e => !e.disabled && /^(送出|驗證|验证|確認|确认|確定|确定|提交|下一步|登入|登录|完成|繼續|继续|submit|verify|confirm|continue|next|login|log\\s*in|sign\\s*in|ok|done)$/i.test(((e.textContent||e.value||'')).trim())); if (b) { b.click(); return true; } return false; })()",
+                                timeout=3.5,
+                            )
+                        except Exception:
+                            pass
                     else:
                         self._dispatch_trusted_enter(ws_url)
                     return True
