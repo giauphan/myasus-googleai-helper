@@ -314,6 +314,54 @@ class WebView2CdpClient:
         except Exception:
             return False
 
+    def _dispatch_trusted_type(self, ws_url: str, selector: str, text: str) -> bool:
+        """Focus an input, clear it, and insert text via CDP Input.insertText so React/Vue state always updates."""
+        try:
+            prep_js = f"""
+            (() => {{
+              const el = document.querySelector({json.dumps(selector)});
+              if (!el || el.disabled) return false;
+              el.scrollIntoView({{ block: 'center' }});
+              el.focus();
+              try {{
+                if (typeof el.setSelectionRange === 'function') el.setSelectionRange(0, (el.value || '').length);
+                else if (typeof el.select === 'function') el.select();
+              }} catch (_) {{}}
+              return true;
+            }})()
+            """
+            if not self._eval_js(ws_url, prep_js, timeout=4.0):
+                return False
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "rawKeyDown",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8,
+                    "nativeVirtualKeyCode": 8,
+                },
+                timeout=4.0,
+            )
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "keyUp",
+                    "key": "Backspace",
+                    "code": "Backspace",
+                    "windowsVirtualKeyCode": 8,
+                    "nativeVirtualKeyCode": 8,
+                },
+                timeout=4.0,
+            )
+            if text:
+                _cdp_rpc(ws_url, "Input.insertText", {"text": text}, timeout=5.0)
+            return True
+        except Exception:
+            return False
+
     def get_sso_view_state(self) -> str:
         """Returns 'otp', 'signup', 'login', or '' for any visible ASUS SSO WebView2 page."""
         for t in self.find_asus_sso_targets():
@@ -596,6 +644,12 @@ class WebView2CdpClient:
         any_ok = False
         for ws_url in ready_ws_list:
             try:
+                # Type email & password via native CDP Input.insertText first so React/Vue controlled state always syncs
+                self._dispatch_trusted_type(ws_url, "#txtMail", email_addr or "")
+                time.sleep(0.12)
+                if password:
+                    self._dispatch_trusted_type(ws_url, "#txtPassword1", password)
+                    time.sleep(0.12)
                 out = self._eval_js(ws_url, js, timeout=14.0)
                 if not isinstance(out, dict):
                     continue
@@ -763,17 +817,24 @@ class WebView2CdpClient:
           }};
           const setVal = (el, v) => {{
             if (!el) return false;
+            if ((el.value || '') === v) return true;
             el.focus();
+            const lastVal = el.value;
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+            if (el._valueTracker) el._valueTracker.setValue(lastVal);
             el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
             el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
             return (el.value || '') === v;
           }};
           const getVisibleErrors = () => {{
-            const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
             const errs = [];
+            const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+            if (/ParameterIsRequired/i.test(bodyTxt)) errs.push('ParameterIsRequired');
+            const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i);
+            if (dupMatch) errs.push(dupMatch[0]);
+            const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], [class*="alert"], #pnlMsg'));
             for (const n of nodes) {{
               if (!isVis(n)) continue;
               const t = (n.textContent || '').trim();
@@ -902,8 +963,12 @@ class WebView2CdpClient:
             const st = getComputedStyle(el);
             return st.visibility !== 'hidden' && st.display !== 'none';
           };
-          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
           const errs = [];
+          const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
+          if (/ParameterIsRequired/i.test(bodyTxt)) errs.push('ParameterIsRequired');
+          const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i);
+          if (dupMatch) errs.push(dupMatch[0]);
+          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], [class*="alert"], #pnlMsg'));
           for (const n of nodes) {
             if (!isVis(n)) continue;
             const t = (n.textContent || '').trim();
@@ -949,6 +1014,14 @@ class WebView2CdpClient:
         }})()
         """
         try:
+            # Type email & passwords via native CDP Input.insertText first so React controlled state always syncs
+            time.sleep(0.35)
+            self._dispatch_trusted_type(ready_ws, "#txtMail", email_addr or "")
+            time.sleep(0.15)
+            self._dispatch_trusted_type(ready_ws, "#txtPassword1", password or "")
+            time.sleep(0.15)
+            self._dispatch_trusted_type(ready_ws, "#txtPassword2", password or "")
+            time.sleep(0.25)
             out = self._eval_js(ready_ws, js_fill, timeout=18.0)
             if not isinstance(out, dict):
                 return None
@@ -986,6 +1059,12 @@ class WebView2CdpClient:
             if has_btn and m_ok and p1_ok and p2_ok and bday_ok and ag_ok:
                 for sub_try in range(2):
                     if sub_try > 0:
+                        self._dispatch_trusted_type(ready_ws, "#txtMail", email_addr or "")
+                        time.sleep(0.15)
+                        self._dispatch_trusted_type(ready_ws, "#txtPassword1", password or "")
+                        time.sleep(0.15)
+                        self._dispatch_trusted_type(ready_ws, "#txtPassword2", password or "")
+                        time.sleep(0.25)
                         rec = self._eval_js(ready_ws, js_reg_recover, timeout=8.0)
                         if isinstance(rec, dict):
                             btn_x = float(rec.get("btnX") or btn_x)

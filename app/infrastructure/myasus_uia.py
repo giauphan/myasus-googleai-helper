@@ -2482,11 +2482,29 @@ class PowerShellMyAsusUiDriver:
     def prepare_register_form(self, email_addr: str, password: str):
         cdp_res = self.cdp.prepare_register_form(email_addr, password)
         if cdp_res is not None and (cdp_res[0] or cdp_res[1] == "EMAIL_EXISTS"):
+            det = cdp_res[1] or ""
+            if cdp_res[0] and "submitted=false" in det and " err=" not in det:
+                rc_uia, acct_uia, det_uia = self._run_helper_cmd(
+                    ["-prepareRegisterOnly"],
+                    timeout=55,
+                    extra_env={
+                        "MYASUS_TARGET_EMAIL": email_addr or "",
+                        "MYASUS_TARGET_PASSWORD": password or "",
+                        "MYASUS_FOREGROUND_INPUT": "1",
+                    },
+                )
+                if rc_uia == 0:
+                    return True, (acct_uia or f"{det}; uia_real={det_uia or 'ok'}")
+                return True, f"{det}; uia_real_rc={rc_uia}({det_uia or '-'})"
             return cdp_res
         rc, acct, detail = self._run_helper_cmd(
             ["-prepareRegisterOnly"],
             timeout=55,
-            extra_env={"MYASUS_TARGET_EMAIL": email_addr or "", "MYASUS_TARGET_PASSWORD": password or ""},
+            extra_env={
+                "MYASUS_TARGET_EMAIL": email_addr or "",
+                "MYASUS_TARGET_PASSWORD": password or "",
+                "MYASUS_FOREGROUND_INPUT": "1",
+            },
         )
         if rc == 0 or detail == "EMAIL_EXISTS":
             return rc == 0, (acct or detail)
