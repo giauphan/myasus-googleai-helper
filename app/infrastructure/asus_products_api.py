@@ -149,21 +149,45 @@ class AsusProductsApiClient:
                 for row in rows:
                     if not isinstance(row, dict):
                         continue
-                    sn = str(
-                        row.get("sn")
-                        or row.get("SN")
-                        or row.get("SerialNumber")
-                        or row.get("product_sn")
-                        or ""
-                    ).strip().upper()
-                    model = str(
-                        row.get("model")
-                        or row.get("Model")
-                        or row.get("ModelName")
-                        or row.get("product_name")
-                        or row.get("ProductName")
-                        or ""
-                    ).strip()
+                    model = ""
+                    for mk in ("model", "Model", "ModelName", "model_name", "product_name", "ProductName", "ProdName"):
+                        mv = row.get(mk)
+                        if isinstance(mv, str) and mv.strip():
+                            model = mv.strip()
+                            break
+                    sn = ""
+                    # 1. Exact/common ASUS field names
+                    for sk in (
+                        "sn", "SN", "ProductSN", "product_sn", "Product_SN",
+                        "SerialNo", "serial_no", "SerialNumber", "serial_number",
+                        "Serial_Number", "ProductSerialNo", "product_serial_no",
+                        "P_SN", "p_sn", "S_N", "s_n", "ProdSN", "prod_sn",
+                    ):
+                        sv = row.get(sk)
+                        if isinstance(sv, str) and sv.strip():
+                            sn = sv.strip().upper()
+                            break
+                    # 2. Case-insensitive key containing 'sn' or 'serial'
+                    if not sn:
+                        for k, v in row.items():
+                            kl = str(k or "").lower()
+                            if ("serial" in kl or kl == "sn" or kl.endswith("_sn") or kl.endswith("sn")) and isinstance(v, str):
+                                cand = v.strip().upper()
+                                if re.fullmatch(r"[A-Z0-9]{10,20}", cand) and any(c.isdigit() for c in cand) and any(c.isalpha() for c in cand):
+                                    sn = cand
+                                    break
+                    # 3. Value-shape fallback: 15-char ASUS laptop SN (alphanumeric with letters+digits, not model/GUID)
+                    if not sn:
+                        model_up = model.upper()
+                        for v in row.values():
+                            if not isinstance(v, str):
+                                continue
+                            cand = v.strip().upper()
+                            if cand == model_up:
+                                continue
+                            if re.fullmatch(r"[A-Z0-9]{12,18}", cand) and any(c.isdigit() for c in cand) and any(c.isalpha() for c in cand):
+                                sn = cand
+                                break
                     key = sn or json.dumps(row, sort_keys=True)
                     if key in seen_sns:
                         continue
