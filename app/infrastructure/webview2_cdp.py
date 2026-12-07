@@ -553,6 +553,8 @@ class WebView2CdpClient:
         js_fill = f"""
         (async () => {{
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const expMail = {json.dumps(email_addr)};
+          const expPw = {json.dumps(password)};
           const isVis = (el) => {{
             if (!el) return false;
             const r = el.getBoundingClientRect();
@@ -565,33 +567,56 @@ class WebView2CdpClient:
             el.focus();
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+            el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
             el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
-            return true;
+            return (el.value || '') === v;
+          }};
+          const getVisibleErrors = () => {{
+            const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
+            const errs = [];
+            for (const n of nodes) {{
+              if (!isVis(n)) continue;
+              const t = (n.textContent || '').trim();
+              if (!t || t.length > 180) continue;
+              if (/ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|必填|格式|錯誤|error|required|invalid/i.test(t)) {{
+                errs.push(t);
+              }}
+            }}
+            return errs;
           }};
           const hasDupErr = () => {{
-            const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
-            for (const n of nodes) {{
-              if (isVis(n) && /此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i.test(n.textContent || '')) return true;
-            }}
-            return false;
+            return getVisibleErrors().some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i.test(t));
           }};
+          const hasParamReqErr = () => {{
+            return getVisibleErrors().some(t => /ParameterIsRequired|必填|required/i.test(t));
+          }};
+          const isStillOnSignup = () => isVis(document.querySelector('#txtPassword2'));
+
+          // Wait briefly for Vue/ASUS signup scripts to finish hydrating before first write
+          await sleep(350);
 
           const mail = document.querySelector('#txtMail');
           const pw1 = document.querySelector('#txtPassword1');
           const pw2 = document.querySelector('#txtPassword2');
           if (!mail || !pw1 || !pw2) return {{ ok: false, detail: 'cdp: inputs missing' }};
 
-          setVal(mail, '');
-          await sleep(100);
-          const mOk = setVal(mail, {json.dumps(email_addr)});
-          const p1Ok = setVal(pw1, {json.dumps(password)});
-          await sleep(750);
-          if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
-
-          const p2Ok = setVal(pw2, {json.dumps(password)});
-          await sleep(350);
+          // Never dispatch blur on an empty #txtMail (triggers async ASUS ParameterIsRequired error)
+          let mOk = false, p1Ok = false, p2Ok = false;
+          for (let attempt = 0; attempt < 3; attempt++) {{
+            mOk = setVal(mail, expMail);
+            await sleep(120);
+            p1Ok = setVal(pw1, expPw);
+            await sleep(120);
+            p2Ok = setVal(pw2, expPw);
+            await sleep(450);
+            if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
+            if ((mail.value || '') === expMail && (pw1.value || '') === expPw && (pw2.value || '') === expPw && !hasParamReqErr()) {{
+              mOk = p1Ok = p2Ok = true;
+              break;
+            }}
+          }}
+          await sleep(300);
           if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
 
           const pickSelect = async (labelRe, valText, alreadyRe) => {{
@@ -642,33 +667,59 @@ class WebView2CdpClient:
           const o2 = ensureCb('option2');
           agOk = agOk || (o1 && o2);
 
-          const submitEl = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
+          const findSubmit = () => Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
             e => isVis(e) && !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
           );
+          let submitEl = findSubmit();
           let clicked = false;
+          let submitted = false;
+          let lastErr = '';
           if (submitEl) {{
             submitEl.scrollIntoView({{ block: 'center' }});
             if (mOk && p1Ok && p2Ok && bdayOk && agOk) {{
-              await sleep(200);
-              submitEl.focus();
-              for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
-                submitEl.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
+              for (let subTry = 0; subTry < 2; subTry++) {{
+                if (subTry > 0) {{
+                  // Recover from transient ParameterIsRequired / stale v-model state before retrying submit
+                  setVal(mail, expMail);
+                  await sleep(150);
+                  if ((pw1.value || '') !== expPw) setVal(pw1, expPw);
+                  if ((pw2.value || '') !== expPw) setVal(pw2, expPw);
+                  await sleep(500);
+                  submitEl = findSubmit();
+                  if (!submitEl) break;
+                }}
+                await sleep(220);
+                submitEl.focus();
+                for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
+                  submitEl.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
+                }}
+                submitEl.click();
+                clicked = true;
+                for (let w = 0; w < 8; w++) {{
+                  await sleep(300);
+                  if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
+                  if (!isStillOnSignup()) {{
+                    submitted = true;
+                    break;
+                  }}
+                }}
+                if (submitted) break;
+                const errs = getVisibleErrors();
+                lastErr = errs.length ? errs[0] : '';
+                if (!hasParamReqErr()) break;
               }}
-              submitEl.click();
-              clicked = true;
-              await sleep(500);
-              if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
             }}
           }}
 
+          const errTag = lastErr ? ` err=${{lastErr}}` : '';
           return {{
             ok: mOk && p1Ok && p2Ok,
-            detail: `cdp mail=${{mOk}} pw1=${{p1Ok}} pw2=${{p2Ok}} bday=${{bdayOk}} agree=${{agOk}} btn=${{!!submitEl}} clicked=${{clicked}}`,
+            detail: `cdp mail=${{mOk}} pw1=${{p1Ok}} pw2=${{p2Ok}} bday=${{bdayOk}} agree=${{agOk}} btn=${{!!submitEl}} clicked=${{clicked}} submitted=${{submitted}}${{errTag}}`,
           }};
         }})()
         """
         try:
-            out = self._eval_js(ready_ws, js_fill, timeout=15.0)
+            out = self._eval_js(ready_ws, js_fill, timeout=22.0)
             if isinstance(out, dict):
                 return bool(out.get("ok")), str(out.get("detail") or "")
         except CdpConnectionError:
