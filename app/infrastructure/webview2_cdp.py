@@ -484,15 +484,16 @@ class WebView2CdpClient:
           const sleep = (ms) => new Promise(r => setTimeout(r, ms));
           const expMail = {json.dumps(email_addr or "")};
           const expPw = {json.dumps(password or "")};
-          const setVal = (el, v) => {{
+          const setVal = async (el, v) => {{
             if (!el) return false;
             el.focus();
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-            el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            await sleep(80);
             el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
-            return true;
+            return (el.value || '') === v;
           }};
 
           // Wait briefly for late Vue/ASUS scripts to finish hydrating before first write
@@ -509,8 +510,8 @@ class WebView2CdpClient:
               await sleep(400);
               continue;
             }}
-            setVal(mail, expMail);
-            setVal(pw, expPw);
+            await setVal(mail, expMail);
+            await setVal(pw, expPw);
             if (rem && !rem.checked) {{
               rem.click();
               if (!rem.checked) {{
@@ -536,10 +537,16 @@ class WebView2CdpClient:
             const st = getComputedStyle(el);
             return st.visibility !== 'hidden' && st.display !== 'none';
           }};
+          const isBtnEnabled = (el) => {{
+            if (!el || el.disabled) return false;
+            if (el.hasAttribute('inert') || el.getAttribute('aria-disabled') === 'true') return false;
+            if (/disabled/i.test(el.className || '')) return false;
+            return true;
+          }};
           const pwAnchor = document.querySelector('#txtPassword1');
           const pwRect = pwAnchor ? pwAnchor.getBoundingClientRect() : null;
-          const btn = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {{
-            if (!isVis(e) || e.disabled) return false;
+          const findLoginBtn = () => Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {{
+            if (!isVis(e)) return false;
             const t = ((e.textContent || e.value || '')).trim();
             if (/Google|Facebook|Apple|Microsoft|LINE|WeChat|微博|一次性|忘記|Forgot|立即註冊|馬上加入|Sign\s*up|Register/i.test(t)) return false;
             if (!/^(登入|登\s*入|登录|登\s*录|Login|Log\s*in|Sign\s*in|下一步|Next|Continue)$/i.test(t) &&
@@ -550,6 +557,13 @@ class WebView2CdpClient:
             }}
             return true;
           }});
+          let btn = findLoginBtn();
+          for (let w = 0; w < 12; w++) {{
+            btn = findLoginBtn();
+            if (btn && isBtnEnabled(btn)) break;
+            await sleep(250);
+          }}
+          if (btn && !isBtnEnabled(btn)) btn = null;
           let btnX = 0, btnY = 0, btnInfo = '';
           if (btn) {{
             btn.scrollIntoView({{ block: 'center' }});
@@ -644,13 +658,7 @@ class WebView2CdpClient:
         any_ok = False
         for ws_url in ready_ws_list:
             try:
-                # Type email & password via native CDP Input.insertText first so React/Vue controlled state always syncs
-                self._dispatch_trusted_type(ws_url, "#txtMail", email_addr or "")
-                time.sleep(0.12)
-                if password:
-                    self._dispatch_trusted_type(ws_url, "#txtPassword1", password)
-                    time.sleep(0.12)
-                out = self._eval_js(ws_url, js, timeout=14.0)
+                out = self._eval_js(ws_url, js, timeout=16.0)
                 if not isinstance(out, dict):
                     continue
                 m_ok = bool(out.get("mVerified"))
@@ -815,18 +823,22 @@ class WebView2CdpClient:
             const st = getComputedStyle(el);
             return st.visibility !== 'hidden' && st.display !== 'none';
           }};
-          const setVal = (el, v) => {{
+          const setVal = async (el, v) => {{
             if (!el) return false;
-            if ((el.value || '') === v) return true;
             el.focus();
-            const lastVal = el.value;
             const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
             if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-            if (el._valueTracker) el._valueTracker.setValue(lastVal);
-            el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
+            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            await sleep(80);
             el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
             return (el.value || '') === v;
+          }};
+          const isBtnEnabled = (el) => {{
+            if (!el || el.disabled) return false;
+            if (el.hasAttribute('inert') || el.getAttribute('aria-disabled') === 'true') return false;
+            if (/disabled/i.test(el.className || '')) return false;
+            return true;
           }};
           const getVisibleErrors = () => {{
             const errs = [];
@@ -864,12 +876,12 @@ class WebView2CdpClient:
           // Never dispatch blur on an empty #txtMail (triggers async ASUS ParameterIsRequired error)
           let mOk = false, p1Ok = false, p2Ok = false;
           for (let attempt = 0; attempt < 3; attempt++) {{
-            mOk = setVal(mail, expMail);
+            mOk = await setVal(mail, expMail);
+            await sleep(140);
+            p1Ok = await setVal(pw1, expPw);
             await sleep(120);
-            p1Ok = setVal(pw1, expPw);
-            await sleep(120);
-            p2Ok = setVal(pw2, expPw);
-            await sleep(450);
+            p2Ok = await setVal(pw2, expPw);
+            await sleep(500);
             if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
             if ((mail.value || '') === expMail && (pw1.value || '') === expPw && (pw2.value || '') === expPw && !hasParamReqErr()) {{
               mOk = p1Ok = p2Ok = true;
@@ -928,9 +940,20 @@ class WebView2CdpClient:
           agOk = agOk || (o1 && o2);
 
           const findSubmit = () => Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
-            e => isVis(e) && !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
+            e => isVis(e) && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
           );
-          const submitEl = findSubmit();
+          // Wait for Vue async validation to remove inert="inert" and ButtonBlue__disabled__*
+          let submitEl = findSubmit();
+          for (let w = 0; w < 20; w++) {{
+            if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
+            submitEl = findSubmit();
+            if (submitEl && isBtnEnabled(submitEl)) break;
+            if (w === 6 && hasParamReqErr()) {{
+              await setVal(mail, expMail);
+            }}
+            await sleep(250);
+          }}
+          const btnReady = !!(submitEl && isBtnEnabled(submitEl));
           let btnX = 0, btnY = 0;
           if (submitEl) {{
             submitEl.scrollIntoView({{ block: 'center' }});
@@ -948,7 +971,7 @@ class WebView2CdpClient:
             p2Ok,
             bdayOk,
             agOk,
-            hasBtn: !!submitEl,
+            hasBtn: btnReady,
             btnX,
             btnY,
           }};
@@ -1014,15 +1037,7 @@ class WebView2CdpClient:
         }})()
         """
         try:
-            # Type email & passwords via native CDP Input.insertText first so React controlled state always syncs
-            time.sleep(0.35)
-            self._dispatch_trusted_type(ready_ws, "#txtMail", email_addr or "")
-            time.sleep(0.15)
-            self._dispatch_trusted_type(ready_ws, "#txtPassword1", password or "")
-            time.sleep(0.15)
-            self._dispatch_trusted_type(ready_ws, "#txtPassword2", password or "")
-            time.sleep(0.25)
-            out = self._eval_js(ready_ws, js_fill, timeout=18.0)
+            out = self._eval_js(ready_ws, js_fill, timeout=24.0)
             if not isinstance(out, dict):
                 return None
             if out.get("detail") == "EMAIL_EXISTS":
@@ -1044,7 +1059,7 @@ class WebView2CdpClient:
             js_reg_js_click = """
             (() => {
               const btn = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
-                e => !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
+                e => !e.disabled && !e.hasAttribute('inert') && !/disabled/i.test(e.className || '') && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
               );
               if (!btn) return false;
               btn.scrollIntoView({ block: 'center' });
@@ -1059,12 +1074,6 @@ class WebView2CdpClient:
             if has_btn and m_ok and p1_ok and p2_ok and bday_ok and ag_ok:
                 for sub_try in range(2):
                     if sub_try > 0:
-                        self._dispatch_trusted_type(ready_ws, "#txtMail", email_addr or "")
-                        time.sleep(0.15)
-                        self._dispatch_trusted_type(ready_ws, "#txtPassword1", password or "")
-                        time.sleep(0.15)
-                        self._dispatch_trusted_type(ready_ws, "#txtPassword2", password or "")
-                        time.sleep(0.25)
                         rec = self._eval_js(ready_ws, js_reg_recover, timeout=8.0)
                         if isinstance(rec, dict):
                             btn_x = float(rec.get("btnX") or btn_x)
