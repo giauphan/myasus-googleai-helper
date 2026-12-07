@@ -658,49 +658,82 @@ def do_models(args):
     return 3
 
 
+def _is_admin():
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
 def do_patch(args, loop=False):
     models = collect_models(args)
     log.info("用来定位的机型锚点：%r" % (models,))
     deadline = time.time() + args.duration if args.duration > 0 else None
     last_pid = None
     launched = False
+    bad_pids = set()
     while True:
         if deadline and time.time() > deadline:
             log.info("到时退出")
             return 0
         pids = [args.pid] if args.pid else find_pids(args.exe)
-        if not pids:
-            if args.launch and not launched:
-                log.info("MyASUS 没在跑，尝试启动")
+        usable_pids = [p for p in pids if p not in bad_pids]
+        if not usable_pids:
+            if args.launch and not launched and (not pids or _is_admin()):
+                log.info("未找到可访问的 %s 交互进程（现有 PID=%r），尝试启动 MyASUS..." % (args.exe, pids))
                 subprocess.Popen(["explorer.exe", APP_ID])
                 launched = True
-            if not loop:
-                log.error("%s 不在运行" % args.exe)
-                return 3
-            time.sleep(2)
-            continue
+                wait_end = time.time() + 18.0
+                while time.time() < wait_end:
+                    time.sleep(1.5)
+                    new_pids = [p for p in find_pids(args.exe) if p not in bad_pids]
+                    if new_pids:
+                        usable_pids = new_pids
+                        time.sleep(2.5)
+                        break
+            if not usable_pids:
+                if not loop:
+                    if not pids:
+                        log.error("%s 不在运行" % args.exe)
+                    elif not _is_admin():
+                        log.error("PID %r 均无法打开且当前 PowerShell 非管理员权限，请以管理员身份运行 PowerShell" % (pids,))
+                    else:
+                        log.error("所有 %s PID=%r 均无法打开（可能残留受保护僵尸进程，请重启 MyASUS）" % (args.exe, pids))
+                    return 3
+                time.sleep(2)
+                continue
         last_rc = 3
-        for pid in pids:
+        for idx, pid in enumerate(usable_pids):
+            has_more = (idx + 1) < len(usable_pids)
+            will_relaunch = bool(args.launch and not launched and _is_admin())
             if pid != last_pid or loop:
-                rc = run_for_pid(pid, args, models, deadline, loop)
+                rc = run_for_pid(pid, args, models, deadline, loop, warn_on_open_fail=(has_more or will_relaunch))
                 last_rc = rc
                 if rc == 0:
                     last_pid = pid
                     if not loop:
                         return 0
                     break
+                if rc == 3:
+                    bad_pids.add(pid)
                 if deadline and time.time() > deadline:
                     return 0
         if not loop:
+            if last_rc == 3 and args.launch and not launched and _is_admin():
+                continue
             return last_rc
         time.sleep(1)
 
 
-def run_for_pid(pid, args, models, deadline, loop, should_stop=None):
+def run_for_pid(pid, args, models, deadline, loop, should_stop=None, warn_on_open_fail=False):
     try:
         mp = MemProc(pid)
     except Exception as e:
-        log.error("PID %d: %s" % (pid, e))
+        suffix = "（检测到当前 PowerShell 非管理员权限）" if not _is_admin() else ""
+        if warn_on_open_fail:
+            log.warning("PID %d: %s%s（跳过，尝试下一个 PID）" % (pid, e, suffix))
+        else:
+            log.error("PID %d: %s%s" % (pid, e, suffix))
         return 3
     try:
         fields, mt = wait_fields(mp, models, deadline, tries=(120 if loop else 8))

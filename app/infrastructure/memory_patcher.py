@@ -24,7 +24,7 @@ class DeviceInjectSubprocessPatcher:
             self._log("找不到 device_inject.py，跳过注入守护")
             return None, False
 
-        cmd = [sys.executable, "-u", self.engine_path, "patch", "--sn", sn]
+        cmd = [sys.executable, "-u", self.engine_path, "patch", "--sn", sn, "--launch"]
         if model:
             cmd += ["--model", model]
         if model_override:
