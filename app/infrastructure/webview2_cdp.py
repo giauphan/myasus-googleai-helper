@@ -636,14 +636,28 @@ class WebView2CdpClient:
           const o2 = ensureCb('option2');
           agOk = agOk || (o1 && o2);
 
-          const submitEl = Array.from(document.querySelectorAll('a, button')).find(
-            e => /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test((e.textContent || '').trim())
+          const submitEl = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
+            e => isVis(e) && !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
           );
-          if (submitEl) submitEl.scrollIntoView({{ block: 'center' }});
+          let clicked = false;
+          if (submitEl) {{
+            submitEl.scrollIntoView({{ block: 'center' }});
+            if (mOk && p1Ok && p2Ok && bdayOk && agOk) {{
+              await sleep(200);
+              submitEl.focus();
+              for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
+                submitEl.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
+              }}
+              submitEl.click();
+              clicked = true;
+              await sleep(500);
+              if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
+            }}
+          }}
 
           return {{
             ok: mOk && p1Ok && p2Ok,
-            detail: `cdp mail=${{mOk}} pw1=${{p1Ok}} pw2=${{p2Ok}} bday=${{bdayOk}} agree=${{agOk}}`,
+            detail: `cdp mail=${{mOk}} pw1=${{p1Ok}} pw2=${{p2Ok}} bday=${{bdayOk}} agree=${{agOk}} btn=${{!!submitEl}} clicked=${{clicked}}`,
           }};
         }})()
         """

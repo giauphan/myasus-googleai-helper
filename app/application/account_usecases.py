@@ -94,13 +94,13 @@ def create_account_interactive(
 
     if ui_prepared:
         prompter.print_line("\n[MyASUS] Da tu dien form dang ky (%s)." % (ui_detail or "OK"))
-        prompter.print_line("Chi can kiem tra Birthday/checkbox (neu thieu) -> bam '加入帳號' & qua reCAPTCHA neu hien!")
+        prompter.print_line("Chi can kiem tra Birthday/checkbox (neu thieu) -> bam '加入帳號'")
     else:
         clipboard.copy(email_addr)
         msg_hint = ui_detail or ("Chua tim thay form dang ky." if ui_active else "MyASUS/cua so dang ky chua mo.")
         prompter.print_line("\n[MyASUS UI] %s" % msg_hint)
         prompter.print_line("Buoc 1: Tren MyASUS / trinh duyet ASUS -> mo '立即註冊' (Sign up).")
-        prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, tick checkbox, hoan thanh Google reCAPTCHA va bam '加入帳號'.")
+        prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, tick checkbox va bam '加入帳號'.")
         prompter.print_line("Password (de dan khi can): %s" % password)
 
     prompter.print_line("\n[IMAP] Dang TU DONG lang nghe OTP gui toi %s (khong can nhan Enter; timeout %.0fs)..." % (

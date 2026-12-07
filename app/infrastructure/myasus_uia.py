@@ -1436,8 +1436,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
           } catch {
             # Fallback if your script defines a custom Click-WebElement helper
             if (Get-Command Click-WebElement -ErrorAction SilentlyContinue) {
-              Click-WebElement $submitBtn
-              $clicked = $true
+              $clicked = Click-WebElement $w $submitBtn
             }
           }
         }
