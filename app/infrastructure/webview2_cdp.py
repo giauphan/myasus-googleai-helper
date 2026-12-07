@@ -239,6 +239,81 @@ class WebView2CdpClient:
             raise RuntimeError(str(exc))
         return (res.get("result") or {}).get("value")
 
+    def _dispatch_trusted_click(self, ws_url: str, x: float, y: float) -> bool:
+        """Send a real Chromium-trusted mouse click at viewport (x, y) via CDP without moving the OS cursor."""
+        try:
+            xi = float(x)
+            yi = float(y)
+            if xi <= 0 or yi <= 0:
+                return False
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": xi, "y": yi, "button": "none"},
+                timeout=5.0,
+            )
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mousePressed",
+                    "x": xi,
+                    "y": yi,
+                    "button": "left",
+                    "buttons": 1,
+                    "clickCount": 1,
+                },
+                timeout=5.0,
+            )
+            time.sleep(0.06)
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchMouseEvent",
+                {
+                    "type": "mouseReleased",
+                    "x": xi,
+                    "y": yi,
+                    "button": "left",
+                    "buttons": 0,
+                    "clickCount": 1,
+                },
+                timeout=5.0,
+            )
+            return True
+        except Exception:
+            return False
+
+    def _dispatch_trusted_enter(self, ws_url: str) -> bool:
+        """Send a real Chromium-trusted Enter key press via CDP without activating the window."""
+        try:
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "rawKeyDown",
+                    "key": "Enter",
+                    "code": "Enter",
+                    "windowsVirtualKeyCode": 13,
+                    "nativeVirtualKeyCode": 13,
+                },
+                timeout=5.0,
+            )
+            _cdp_rpc(
+                ws_url,
+                "Input.dispatchKeyEvent",
+                {
+                    "type": "keyUp",
+                    "key": "Enter",
+                    "code": "Enter",
+                    "windowsVirtualKeyCode": 13,
+                    "nativeVirtualKeyCode": 13,
+                },
+                timeout=5.0,
+            )
+            return True
+        except Exception:
+            return False
+
     def get_sso_view_state(self) -> str:
         """Returns 'otp', 'signup', 'login', or '' for any visible ASUS SSO WebView2 page."""
         for t in self.find_asus_sso_targets():
@@ -413,16 +488,6 @@ class WebView2CdpClient:
             const st = getComputedStyle(el);
             return st.visibility !== 'hidden' && st.display !== 'none';
           }};
-          const triggerClick = (el) => {{
-            if (!el) return false;
-            el.scrollIntoView({{ block: 'center' }});
-            el.focus();
-            for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
-              el.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
-            }}
-            el.click();
-            return true;
-          }};
           const pwAnchor = document.querySelector('#txtPassword1');
           const pwRect = pwAnchor ? pwAnchor.getBoundingClientRect() : null;
           const btn = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"]')).find(e => {{
@@ -437,46 +502,125 @@ class WebView2CdpClient:
             }}
             return true;
           }});
-          let clicked = false;
-          if (btn) btn.scrollIntoView({{ block: 'center' }});
-          if (mVerified && pVerified && expPw) {{
-            await sleep(180);
-            if (btn && !btn.disabled) {{
-              clicked = triggerClick(btn);
-              await sleep(450);
-            }}
-            const pwStill = document.querySelector('#txtPassword1');
-            const hasCaptcha = Array.from(document.querySelectorAll('iframe')).some(f => isVis(f) && /recaptcha|captcha/i.test(f.src || ''));
-            if (isVis(pwStill) && !pwStill.disabled && !hasCaptcha) {{
-              const frm = pwStill.closest('form');
-              if (frm && typeof frm.requestSubmit === 'function') {{
-                try {{ frm.requestSubmit(); clicked = true; }} catch (_) {{}}
-              }} else if (pwStill) {{
-                pwStill.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-                pwStill.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-                clicked = true;
-              }}
+          let btnX = 0, btnY = 0;
+          if (btn) {{
+            btn.scrollIntoView({{ block: 'center' }});
+            await sleep(160);
+            const r = btn.getBoundingClientRect();
+            if (r.width > 4 && r.height > 4) {{
+              btnX = Math.round(r.left + r.width / 2);
+              btnY = Math.round(r.top + r.height / 2);
             }}
           }}
+          const hasCaptcha = Array.from(document.querySelectorAll('iframe')).some(f => isVis(f) && /recaptcha|captcha/i.test(f.src || '') && f.getBoundingClientRect().height > 120);
           return {{
-            ok: mVerified && pVerified && (!expPw || clicked),
-            detail: `cdp verified mail=${{mVerified}} pw=${{pVerified}} remember=${{rVerified}} btn=${{!!btn}} clicked=${{clicked}}`,
+            mVerified,
+            pVerified,
+            rVerified,
+            hasBtn: !!btn,
+            btnX,
+            btnY,
+            hasCaptcha,
           }};
         }})()
+        """
+        js_login_status = """
+        (() => {
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 8 || r.height <= 8) return false;
+            const st = getComputedStyle(el);
+            return st.visibility !== 'hidden' && st.display !== 'none';
+          };
+          const pw = document.querySelector('#txtPassword1');
+          const stillOnLogin = isVis(pw) && !pw.disabled;
+          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
+          let err = '';
+          for (const n of nodes) {
+            if (!isVis(n)) continue;
+            const t = (n.textContent || '').trim();
+            if (t && t.length <= 160 && /錯誤|不正確|失敗|鎖定|error|invalid|incorrect|failed|ParameterIsRequired/i.test(t)) {
+              err = t;
+              break;
+            }
+          }
+          return { stillOnLogin, err };
+        })()
         """
         best_detail = ""
         any_ok = False
         for ws_url in ready_ws_list:
             try:
                 out = self._eval_js(ws_url, js, timeout=14.0)
-                if isinstance(out, dict):
-                    ok = bool(out.get("ok"))
-                    det = str(out.get("detail") or "")
-                    if ok:
-                        any_ok = True
-                        best_detail = det
-                    elif not best_detail:
-                        best_detail = det
+                if not isinstance(out, dict):
+                    continue
+                m_ok = bool(out.get("mVerified"))
+                p_ok = bool(out.get("pVerified"))
+                r_ok = bool(out.get("rVerified"))
+                has_btn = bool(out.get("hasBtn"))
+                btn_x = float(out.get("btnX") or 0)
+                btn_y = float(out.get("btnY") or 0)
+                has_captcha = bool(out.get("hasCaptcha"))
+                clicked = False
+                submitted = False
+                login_err = ""
+
+                if m_ok and p_ok and password and not has_captcha:
+                    for click_try in range(2):
+                        if has_btn and btn_x > 0 and btn_y > 0:
+                            clicked = self._dispatch_trusted_click(ws_url, btn_x, btn_y)
+                            if not clicked:
+                                try:
+                                    self._eval_js(
+                                        ws_url,
+                                        "(() => { const b = Array.from(document.querySelectorAll('button, a, input[type=\"submit\"], [role=\"button\"]')).find(e => /^(登入|登\\s*入|登录|Login|Log\\s*in|Sign\\s*in)$/i.test(((e.textContent||e.value||'')).trim())); if (b) { b.click(); return true; } return false; })()",
+                                        timeout=4.0,
+                                    )
+                                    clicked = True
+                                except Exception:
+                                    pass
+                        elif click_try == 1:
+                            try:
+                                self._eval_js(ws_url, "(() => { const p = document.querySelector('#txtPassword1'); if (p) p.focus(); })()", timeout=3.0)
+                            except Exception:
+                                pass
+                            clicked = self._dispatch_trusted_enter(ws_url) or clicked
+
+                        for _ in range(8):
+                            time.sleep(0.3)
+                            try:
+                                st = self._eval_js(ws_url, js_login_status, timeout=3.5)
+                            except Exception:
+                                submitted = True
+                                break
+                            if isinstance(st, dict):
+                                if st.get("err"):
+                                    login_err = str(st.get("err"))
+                                if not st.get("stillOnLogin"):
+                                    submitted = True
+                                    break
+                        if submitted or login_err:
+                            break
+                        if click_try == 0 and not submitted:
+                            try:
+                                self._eval_js(ws_url, "(() => { const p = document.querySelector('#txtPassword1'); if (p) p.focus(); })()", timeout=3.0)
+                                self._dispatch_trusted_enter(ws_url)
+                            except Exception:
+                                pass
+
+                err_tag = f" err={login_err}" if login_err else ""
+                det = (
+                    f"cdp verified mail={str(m_ok).lower()} pw={str(p_ok).lower()} "
+                    f"remember={str(r_ok).lower()} btn={str(has_btn).lower()} "
+                    f"clicked={str(clicked).lower()} submitted={str(submitted).lower()}{err_tag}"
+                )
+                ok = m_ok and p_ok and (not password or clicked)
+                if ok:
+                    any_ok = True
+                    best_detail = det
+                elif not best_detail:
+                    best_detail = det
             except Exception:
                 continue
         if any_ok:
@@ -670,58 +814,141 @@ class WebView2CdpClient:
           const findSubmit = () => Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
             e => isVis(e) && !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
           );
-          let submitEl = findSubmit();
-          let clicked = false;
-          let submitted = false;
-          let lastErr = '';
+          const submitEl = findSubmit();
+          let btnX = 0, btnY = 0;
           if (submitEl) {{
             submitEl.scrollIntoView({{ block: 'center' }});
-            if (mOk && p1Ok && p2Ok && bdayOk && agOk) {{
-              for (let subTry = 0; subTry < 2; subTry++) {{
-                if (subTry > 0) {{
-                  // Recover from transient ParameterIsRequired / stale v-model state before retrying submit
-                  setVal(mail, expMail);
-                  await sleep(150);
-                  if ((pw1.value || '') !== expPw) setVal(pw1, expPw);
-                  if ((pw2.value || '') !== expPw) setVal(pw2, expPw);
-                  await sleep(500);
-                  submitEl = findSubmit();
-                  if (!submitEl) break;
-                }}
-                await sleep(220);
-                submitEl.focus();
-                for (const evType of ['pointerdown', 'mousedown', 'pointerup', 'mouseup']) {{
-                  submitEl.dispatchEvent(new MouseEvent(evType, {{ bubbles: true, cancelable: true, view: window }}));
-                }}
-                submitEl.click();
-                clicked = true;
-                for (let w = 0; w < 8; w++) {{
-                  await sleep(300);
-                  if (hasDupErr()) return {{ ok: false, detail: 'EMAIL_EXISTS' }};
-                  if (!isStillOnSignup()) {{
-                    submitted = true;
-                    break;
-                  }}
-                }}
-                if (submitted) break;
-                const errs = getVisibleErrors();
-                lastErr = errs.length ? errs[0] : '';
-                if (!hasParamReqErr()) break;
-              }}
+            await sleep(180);
+            const r = submitEl.getBoundingClientRect();
+            if (r.width > 4 && r.height > 4) {{
+              btnX = Math.round(r.left + r.width / 2);
+              btnY = Math.round(r.top + r.height / 2);
             }}
           }}
-
-          const errTag = lastErr ? ` err=${{lastErr}}` : '';
           return {{
             ok: mOk && p1Ok && p2Ok,
-            detail: `cdp mail=${{mOk}} pw1=${{p1Ok}} pw2=${{p2Ok}} bday=${{bdayOk}} agree=${{agOk}} btn=${{!!submitEl}} clicked=${{clicked}} submitted=${{submitted}}${{errTag}}`,
+            mOk,
+            p1Ok,
+            p2Ok,
+            bdayOk,
+            agOk,
+            hasBtn: !!submitEl,
+            btnX,
+            btnY,
           }};
         }})()
         """
+        js_reg_status = """
+        (() => {
+          const isVis = (el) => {
+            if (!el) return false;
+            const r = el.getBoundingClientRect();
+            if (r.width <= 1 || r.height <= 1) return false;
+            const st = getComputedStyle(el);
+            return st.visibility !== 'hidden' && st.display !== 'none';
+          };
+          const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], #pnlMsg'));
+          const errs = [];
+          for (const n of nodes) {
+            if (!isVis(n)) continue;
+            const t = (n.textContent || '').trim();
+            if (t && t.length <= 180 && /ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|必填|格式|錯誤|error|required|invalid/i.test(t)) {
+              errs.push(t);
+            }
+          }
+          const dup = errs.some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i.test(t));
+          const paramReq = errs.some(t => /ParameterIsRequired|必填|required/i.test(t));
+          const stillOnSignup = isVis(document.querySelector('#txtPassword2'));
+          return { dup, paramReq, stillOnSignup, err: errs[0] || '' };
+        })()
+        """
+        js_reg_recover = f"""
+        (async () => {{
+          const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+          const setVal = (el, v) => {{
+            if (!el) return false;
+            el.focus();
+            const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+            if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+            el.dispatchEvent(new InputEvent('input', {{ bubbles: true, data: v, inputType: 'insertText' }}));
+            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            el.dispatchEvent(new Event('blur', {{ bubbles: true }}));
+            return true;
+          }};
+          const mail = document.querySelector('#txtMail');
+          const pw1 = document.querySelector('#txtPassword1');
+          const pw2 = document.querySelector('#txtPassword2');
+          if (mail) setVal(mail, {json.dumps(email_addr)});
+          await sleep(150);
+          if (pw1 && pw1.value !== {json.dumps(password)}) setVal(pw1, {json.dumps(password)});
+          if (pw2 && pw2.value !== {json.dumps(password)}) setVal(pw2, {json.dumps(password)});
+          await sleep(450);
+          const btn = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"]')).find(
+            e => !e.disabled && /^(加入帳號|加入账号|Sign [Uu]p|Register|Create account)$/i.test(((e.textContent || e.value || '')).trim())
+          );
+          if (!btn) return {{ btnX: 0, btnY: 0 }};
+          btn.scrollIntoView({{ block: 'center' }});
+          await sleep(150);
+          const r = btn.getBoundingClientRect();
+          return {{ btnX: Math.round(r.left + r.width / 2), btnY: Math.round(r.top + r.height / 2) }};
+        }})()
+        """
         try:
-            out = self._eval_js(ready_ws, js_fill, timeout=22.0)
-            if isinstance(out, dict):
-                return bool(out.get("ok")), str(out.get("detail") or "")
+            out = self._eval_js(ready_ws, js_fill, timeout=18.0)
+            if not isinstance(out, dict):
+                return None
+            if out.get("detail") == "EMAIL_EXISTS":
+                return False, "EMAIL_EXISTS"
+            if not out.get("ok") and out.get("detail"):
+                return False, str(out.get("detail"))
+            m_ok = bool(out.get("mOk"))
+            p1_ok = bool(out.get("p1Ok"))
+            p2_ok = bool(out.get("p2Ok"))
+            bday_ok = bool(out.get("bdayOk"))
+            ag_ok = bool(out.get("agOk"))
+            has_btn = bool(out.get("hasBtn"))
+            btn_x = float(out.get("btnX") or 0)
+            btn_y = float(out.get("btnY") or 0)
+            clicked = False
+            submitted = False
+            last_err = ""
+
+            if has_btn and m_ok and p1_ok and p2_ok and bday_ok and ag_ok:
+                for sub_try in range(2):
+                    if sub_try > 0:
+                        rec = self._eval_js(ready_ws, js_reg_recover, timeout=8.0)
+                        if isinstance(rec, dict):
+                            btn_x = float(rec.get("btnX") or btn_x)
+                            btn_y = float(rec.get("btnY") or btn_y)
+                    if btn_x > 0 and btn_y > 0:
+                        clicked = self._dispatch_trusted_click(ready_ws, btn_x, btn_y) or clicked
+                    st = None
+                    for _ in range(8):
+                        time.sleep(0.3)
+                        try:
+                            st = self._eval_js(ready_ws, js_reg_status, timeout=4.0)
+                        except Exception:
+                            submitted = True
+                            break
+                        if isinstance(st, dict):
+                            if st.get("dup"):
+                                return False, "EMAIL_EXISTS"
+                            if not st.get("stillOnSignup"):
+                                submitted = True
+                                break
+                            last_err = str(st.get("err") or "")
+                    if submitted:
+                        break
+                    if not (isinstance(st, dict) and st.get("paramReq")):
+                        break
+
+            err_tag = f" err={last_err}" if last_err else ""
+            det = (
+                f"cdp mail={str(m_ok).lower()} pw1={str(p1_ok).lower()} pw2={str(p2_ok).lower()} "
+                f"bday={str(bday_ok).lower()} agree={str(ag_ok).lower()} btn={str(has_btn).lower()} "
+                f"clicked={str(clicked).lower()} submitted={str(submitted).lower()}{err_tag}"
+            )
+            return bool(m_ok and p1_ok and p2_ok), det
         except CdpConnectionError:
             return None
         except Exception as exc:
@@ -815,21 +1042,19 @@ class WebView2CdpClient:
                     await sleep(200);
                   }}
 
+                  let btnX = 0, btnY = 0;
                   if (submitBtn) {{
-                    triggerClick(submitBtn);
-                    await sleep(450);
-                  }}
-                  if (isVis(anchorOtp) && !anchorOtp.disabled) {{
-                    const frm = anchorOtp.closest('form');
-                    if (frm && typeof frm.requestSubmit === 'function') {{
-                      try {{ frm.requestSubmit(); }} catch (_) {{}}
-                    }} else {{
-                      anchorOtp.focus();
-                      anchorOtp.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
-                      anchorOtp.dispatchEvent(new KeyboardEvent('keyup', {{ key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }}));
+                    submitBtn.scrollIntoView({{ block: 'center' }});
+                    await sleep(140);
+                    const r = submitBtn.getBoundingClientRect();
+                    if (r.width > 4 && r.height > 4) {{
+                      btnX = Math.round(r.left + r.width / 2);
+                      btnY = Math.round(r.top + r.height / 2);
                     }}
+                  }} else if (anchorOtp) {{
+                    anchorOtp.focus();
                   }}
-                  return 'filled';
+                  return {{ status: 'filled', hasBtn: !!submitBtn, btnX, btnY }};
                 }})()
                 """
                 try:
@@ -839,6 +1064,15 @@ class WebView2CdpClient:
                 except Exception:
                     continue
                 if res == "filled":
+                    return True
+                if isinstance(res, dict) and res.get("status") == "filled":
+                    bx = float(res.get("btnX") or 0)
+                    by = float(res.get("btnY") or 0)
+                    if res.get("hasBtn") and bx > 0 and by > 0:
+                        self._dispatch_trusted_click(ws_url, bx, by)
+                        time.sleep(0.5)
+                    else:
+                        self._dispatch_trusted_enter(ws_url)
                     return True
             time.sleep(0.4)
         return None

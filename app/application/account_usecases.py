@@ -293,8 +293,14 @@ class AccountSwitcher:
         finally:
             stop_ev.set()
 
-    def _auto_wait_login_when_pw_known(self, target_email: str, otp_cursor: Optional[int], max_wait_sec: float = 12.0) -> str:
-        """Wait for clicked Login to complete redirect, or auto-fill & submit Gmail OTP if challenged."""
+    def _auto_wait_login_when_pw_known(
+        self,
+        target_email: str,
+        otp_cursor: Optional[int],
+        password: str = "",
+        max_wait_sec: float = 22.0,
+    ) -> str:
+        """Wait for clicked Login to complete redirect, retry click once if still on login, or auto-fill Gmail OTP."""
         norm_target = normalize_email(target_email)
         if not self.ui.is_running():
             return ""
@@ -303,9 +309,11 @@ class AccountSwitcher:
         if cur0 == norm_target:
             return cur0
 
-        deadline = started_at + max(8.0, float(max_wait_sec))
+        deadline = started_at + max(12.0, float(max_wait_sec))
         otp_delivered = False
         extended_for_otp = False
+        retried_click = False
+        last_click_ts = started_at
 
         while time.time() < deadline:
             if sso_state == "otp" and self.otp_client is not None and otp_cursor is not None and not extended_for_otp:
@@ -336,14 +344,24 @@ class AccountSwitcher:
                         "Da tu dong lay%s OTP (%s) cho '%s'."
                         % (", dien & submit" if filled else " & copy", code, norm_target)
                     )
-                    deadline = max(deadline, time.time() + 15.0)
+                    deadline = max(deadline, time.time() + 18.0)
             else:
                 time.sleep(1.5)
 
             cur_now, sso_state = self._probe_account_and_sso()
             if cur_now == norm_target:
                 return cur_now
-            if not otp_delivered and sso_state == "login" and (time.time() - started_at) >= 7.5:
+            if not otp_delivered and sso_state == "login" and (time.time() - last_click_ts) >= 8.0:
+                if not retried_click and password:
+                    retried_click = True
+                    last_click_ts = time.time()
+                    self.logger.log("MyASUS van o form dang nhap cho '%s' -> tu dong thu bam '登入' lai 1 lan..." % norm_target)
+                    try:
+                        self.ui.prepare_login_form(norm_target, password)
+                    except Exception:
+                        pass
+                    deadline = max(deadline, time.time() + 14.0)
+                    continue
                 break
         return ""
 
@@ -446,7 +464,7 @@ class AccountSwitcher:
             return owner, True
 
         if pw and prepped:
-            auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor)
+            auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
             if auto_acc == owner:
                 self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
                 self._touch_account(owner, max_per_account)
@@ -489,7 +507,7 @@ class AccountSwitcher:
                 self.prompter.print_line("[OK] Da luu password cho %s va %s (%s)." % (
                     owner, "tu dien & bam 登入 tren MyASUS" if ok_fill else "copy vao clipboard", det or "OK"))
                 if ok_fill:
-                    auto_after_pw = self._auto_wait_login_when_pw_known(owner, otp_cursor)
+                    auto_after_pw = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
                     if auto_after_pw == owner:
                         self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
                         self._touch_account(owner, max_per_account)
@@ -525,7 +543,7 @@ class AccountSwitcher:
                 return c_email, True
 
             if c_pw and prepped:
-                auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor)
+                auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor, password=c_pw)
                 if auto_acc2 == normalize_email(c_email):
                     self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
                     self._touch_account(c_email, max_per_account)
@@ -610,7 +628,7 @@ class AccountSwitcher:
                     self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_email)
                 prepped_new, _det_new = self.ui.prepare_login_form(new_email, new_pw)
                 if new_pw and prepped_new:
-                    auto_new = self._auto_wait_login_when_pw_known(new_email, otp_cursor_post)
+                    auto_new = self._auto_wait_login_when_pw_known(new_email, otp_cursor_post, password=new_pw)
                     if auto_new == normalize_email(new_email):
                         self.logger.log("Da tu dong dang nhap tai khoan moi '%s' thanh cong." % new_email)
                         self._touch_account(new_email, max_per_account)
