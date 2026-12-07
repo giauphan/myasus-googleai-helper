@@ -572,6 +572,8 @@ class AccountSwitcher:
         if cur:
             self.ui.logout_current_account()
         self.prompter.print_line("\n=== CAN TAI KHOAN ASUS MOI (max %d may/tai khoan) ===" % max_per_account)
+        new_email_hint = ""
+        otp_cursor_post = self._snapshot_otp_cursor()
         if self.create_account_cb is not None:
             self.logger.log("Khong con tai khoan trong slot trong accounts.json -> tu dong tao tai khoan ASUS moi bang Gmail IMAP OTP...")
             try:
@@ -600,23 +602,62 @@ class AccountSwitcher:
             )
             if new_cand:
                 new_email = new_cand["email"]
+                new_email_hint = new_email
                 new_pw = new_cand.get("password") or self._resolve_password(new_email)
-                otp_cursor_new = self._snapshot_otp_cursor()
+                otp_cursor_post = self._snapshot_otp_cursor()
                 if new_pw:
                     self.clipboard.copy(new_pw)
                     self.prompter.print_line("[CLIPBOARD] Da copy mat khau tai khoan moi (%s)." % new_email)
                 prepped_new, _det_new = self.ui.prepare_login_form(new_email, new_pw)
                 if new_pw and prepped_new:
-                    auto_new = self._auto_wait_login_when_pw_known(new_email, otp_cursor_new)
+                    auto_new = self._auto_wait_login_when_pw_known(new_email, otp_cursor_post)
                     if auto_new == normalize_email(new_email):
                         self.logger.log("Da tu dong dang nhap tai khoan moi '%s' thanh cong." % new_email)
                         self._touch_account(new_email, max_per_account)
                         return normalize_email(new_email), True
+                # Re-check in case post-registration redirect finished during prepare_login_form
+                cur_post2 = normalize_email(self.ui.probe_current_account())
+                if (
+                    cur_post2
+                    and cur_post2 != cur
+                    and can_account_accept_device(
+                        self.account_store.accounts,
+                        cur_post2,
+                        sn,
+                        state_items=self.state_store.items,
+                        max_devices=max_per_account,
+                        default_max_devices=self.account_store.default_max_devices,
+                    )
+                ):
+                    self._touch_account(cur_post2, max_per_account)
+                    self.logger.log("MyASUS da dang nhap vao tai khoan moi '%s'." % cur_post2)
+                    return cur_post2, True
+
+        def _is_new_account_ready() -> bool:
+            c_now = normalize_email(self.ui.probe_current_account())
+            return bool(
+                c_now
+                and c_now != cur
+                and can_account_accept_device(
+                    self.account_store.accounts,
+                    c_now,
+                    sn,
+                    state_items=self.state_store.items,
+                    max_devices=max_per_account,
+                    default_max_devices=self.account_store.default_max_devices,
+                )
+            )
 
         while True:
-            ans2 = self.prompter.prompt(
-                "Hoan tat dang nhap tai khoan ASUS moi tren MyASUS roi nhan [Enter] (hoac 'skip'): "
-            ).strip().lower()
+            prompt_msg = "Hoan tat dang nhap tai khoan ASUS moi tren MyASUS roi nhan [Enter] (hoac 'skip'): "
+            if new_email_hint and self.otp_client is not None and otp_cursor_post is not None:
+                ans2 = self._prompt_with_auto_otp(new_email_hint, prompt_msg, otp_cursor_post).strip().lower()
+            else:
+                p_until = getattr(self.prompter, "prompt_until", None)
+                if callable(p_until):
+                    ans2 = p_until(prompt_msg, stop_check=_is_new_account_ready).strip().lower()
+                else:
+                    ans2 = self.prompter.prompt(prompt_msg).strip().lower()
             if ans2 == "skip":
                 return normalize_email(self.ui.probe_current_account()), False
             cur3 = normalize_email(self.ui.probe_current_account())

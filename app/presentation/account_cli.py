@@ -7,7 +7,7 @@ import os
 import sys
 import time
 
-from app.application.account_usecases import create_account_interactive
+from app.application.account_usecases import AccountSwitcher, create_account_interactive
 from app.domain.models import DEFAULT_MAX_DEVICES
 from app.domain.policies import normalize_email, normalize_sn
 from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_ticket_from_input
@@ -146,9 +146,23 @@ def _resolve_aticket(explicit_ticket: str):
     return "", ""
 
 
+def _extract_email_from_login_info(info: dict) -> str:
+    res_obj = info.get("Result") if isinstance(info, dict) else None
+    if isinstance(res_obj, dict):
+        login_info = res_obj.get("LoginInfo") or res_obj
+        if isinstance(login_info, dict):
+            return normalize_email(
+                str(login_info.get("Account") or login_info.get("ASUSID") or login_info.get("Email") or "")
+            )
+    return ""
+
+
 def _run_product_action(
     *,
+    base_dir: str,
+    config_path: str,
     pool: JsonAccountStore,
+    account_arg: str,
     ticket_arg: str,
     website: str,
     list_products: bool,
@@ -157,29 +171,88 @@ def _run_product_action(
     keep_sn: str,
     dry_run: bool,
 ) -> int:
+    target_account = normalize_email(account_arg)
+    api = AsusProductsApiClient(website=website)
+
     ticket, src = _resolve_aticket(ticket_arg)
+    acc_email = ""
+    if ticket:
+        try:
+            acc_email = _extract_email_from_login_info(api.get_login_info(ticket))
+        except Exception:
+            acc_email = ""
+
+    # If --account is specified and current ticket is missing or belongs to another account,
+    # automatically switch/login MyASUS into target_account and re-extract aticket via CDP.
+    if target_account and not ticket_arg and (not ticket or (acc_email and acc_email != target_account)):
+        ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
+        if ui.is_running():
+            print(f"[SWITCH] Switching MyASUS to '{target_account}' to obtain its ASUS aticket...")
+            otp_client = None
+            default_pw = ""
+            if os.path.exists(config_path):
+                try:
+                    otp_cfg = load_otp_config(config_path)
+                    default_pw = otp_cfg.default_account_password or ""
+                    otp_client = GmailImapOtpProvider.from_config(otp_cfg)
+                except Exception:
+                    pass
+            state_file = os.path.join(base_dir, "device_state.json")
+            state_store = JsonDeviceStateStore(state_file)
+            prompter = ConsolePrompter()
+
+            class _PrintLogger:
+                def log(self, msg: str) -> None:
+                    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+            switcher = AccountSwitcher(
+                state_store=state_store,
+                account_store=pool,
+                ui=ui,
+                clipboard=WindowsClipboard(),
+                logger=_PrintLogger(),
+                prompter=prompter,
+                otp_client=otp_client,
+                default_password=default_pw,
+            )
+            cur_acc = normalize_email(ui.probe_current_account())
+            resolved, ok_sw = switcher._switch_to_owner(
+                "DELETE_PRODUCTS",
+                target_account,
+                cur_acc,
+                max_per_account=pool.default_max_devices,
+                dry_run=False,
+            )
+            if not ok_sw or normalize_email(resolved) != target_account:
+                print(f"[ERR] Khong the chuyen sang tai khoan '{target_account}' tren MyASUS.")
+                return 1
+            for _ in range(5):
+                ticket, src = _resolve_aticket("")
+                if ticket:
+                    try:
+                        acc_email = _extract_email_from_login_info(api.get_login_info(ticket))
+                    except Exception:
+                        acc_email = ""
+                    if not acc_email or acc_email == target_account:
+                        break
+                time.sleep(1.0)
+
     if not ticket:
         print(
-            "[ERR] Khong tim thay ASUS aticket (32-hex). Hay dang nhap MyASUS/account.asus.com (CDP port 9222) "
-            "hoac truyen --ticket <aticket|cookie|path_to_har>."
+            "[ERR] Khong tim thay ASUS aticket (32-hex). Hay dang nhap tai khoan tren MyASUS/account.asus.com "
+            "(CDP port 9222) hoac truyen --ticket <aticket|cookie|path_to_har>."
         )
         return 1
 
-    api = AsusProductsApiClient(website=website)
-    acc_email = ""
-    try:
-        info = api.get_login_info(ticket)
-        res_obj = info.get("Result") if isinstance(info, dict) else None
-        if isinstance(res_obj, dict):
-            login_info = res_obj.get("LoginInfo") or res_obj
-            if isinstance(login_info, dict):
-                acc_email = normalize_email(
-                    str(login_info.get("Account") or login_info.get("ASUSID") or login_info.get("Email") or "")
-                )
-    except Exception:
-        pass
+    if target_account and acc_email and acc_email != target_account:
+        print(
+            f"[ERR] Safety stop: aticket thuoc ve '{acc_email}', KHONG phai '{target_account}'. "
+            "Hay dang nhap dung tai khoan hoac truyen dung --ticket cua tai khoan do."
+        )
+        return 1
 
-    print(f"[TICKET] source={src} ticket={ticket[:8]}...{ticket[-4:]} account={acc_email or '(unknown)'}")
+    effective_acc = acc_email or target_account
+    print(f"[TICKET] source={src} ticket={ticket[:8]}...{ticket[-4:]} account={effective_acc or '(unknown)'}")
 
     if list_products or delete_all:
         try:
@@ -236,18 +309,41 @@ def _run_product_action(
             failed.append(sn)
 
     if deleted_ok:
+        deleted_set = set(deleted_ok)
         changed = False
         for email_key, rec in pool.accounts.items():
-            if acc_email and normalize_email(email_key) != acc_email:
+            if effective_acc and normalize_email(email_key) != effective_acc:
                 continue
             devs = rec.get("devices") or []
-            new_devs = [d for d in devs if normalize_sn(d) not in set(deleted_ok)]
+            new_devs = [d for d in devs if normalize_sn(d) not in deleted_set]
             if len(new_devs) != len(devs):
                 rec["devices"] = new_devs
                 changed = True
         if changed:
             pool.save()
             print(f"[SYNC] Updated {pool.path}: removed {len(deleted_ok)} deleted SN(s) from local pool.")
+
+        state_file = os.path.join(base_dir, "device_state.json")
+        if os.path.exists(state_file):
+            state_store = JsonDeviceStateStore(state_file)
+            reset_sns = []
+            for sn in deleted_ok:
+                rec = state_store.items.get(sn)
+                if not rec:
+                    continue
+                if rec.get("status") == "redeemed":
+                    # Keep redeemed activation link in state, only clear account binding if needed
+                    continue
+                if effective_acc and rec.get("account") and normalize_email(rec.get("account")) != effective_acc:
+                    continue
+                del state_store.items[sn]
+                reset_sns.append(sn)
+            if reset_sns:
+                state_store.save()
+                print(
+                    f"[SYNC] Reset {len(reset_sns)} SN(s) in {state_file} back to 'new' "
+                    f"so redeem_worker.py will re-register them on fresh accounts: {', '.join(reset_sns)}"
+                )
 
     print(f"Summary: deleted={len(deleted_ok)}, failed={len(failed)}" + (" (dry-run)" if dry_run else ""))
     return 0 if not failed else 1
@@ -275,6 +371,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--delete-product", default="", help="Xoa 1 hoac nhieu SN khoi tai khoan ASUS (vd: SN1,SN2)")
     ap.add_argument("--delete-all-products", action="store_true", help="Xoa toan bo SN da dang ky tren tai khoan ASUS")
     ap.add_argument("--keep-sn", default="", help="Giu lai cac SN nay khi dung --delete-all-products (vd: SN1,SN2)")
+    ap.add_argument("--account", default="", help="Email tai khoan ASUS muc tieu (tu dong chuyen sang tai khoan nay & kiem tra khop aticket)")
     ap.add_argument("--ticket", default="", help="ASUS aticket 32-hex (hoac cookie / duong dan file .har); bo trong de tu lay qua WebView2 CDP")
     ap.add_argument("--website", default="vn", help="Ma website ASUS cho GetMyProducts (mac dinh: vn)")
     ap.add_argument("--dry-run", action="store_true", help="Chi xem truoc danh sach SN se xoa, khong goi DeleteMyRegProduct")
@@ -287,7 +384,10 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     pool = JsonAccountStore(a.accounts, default_max_devices=a.max_devices)
     if a.list_products or a.delete_product or a.delete_all_products:
         return _run_product_action(
+            base_dir=base_dir,
+            config_path=a.config,
             pool=pool,
+            account_arg=a.account,
             ticket_arg=a.ticket,
             website=a.website,
             list_products=a.list_products,

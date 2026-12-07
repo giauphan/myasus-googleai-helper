@@ -325,6 +325,12 @@ class WebView2CdpClient:
                             return 'on_signup';
                           }}
                           if (isVis(mail) && isVis(pw1) && !mail.disabled && !pw1.disabled) return 'ready';
+                          if ({json.dumps(can_click_switch)}) {{
+                            const nextBtn = Array.from(document.querySelectorAll('a, button, [role="button"]')).find(
+                              e => isVis(e) && !e.disabled && /^(立即登入|前往登入|開始使用|完成|確定|確認|Continue|Confirm|Start|Log in|Sign in)$/i.test((e.textContent || '').trim())
+                            );
+                            if (nextBtn) {{ nextBtn.click(); return 'switched'; }}
+                          }}
                           return 'loading';
                         }})()
                         """,
