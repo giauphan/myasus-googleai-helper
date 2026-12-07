@@ -174,6 +174,7 @@ class AccountSwitcher:
         otp_poll_interval_sec: float = 3.0,
         default_password: str = "",
         managed_domain: str = "",
+        on_account_rotate: Optional[Callable[[str], None]] = None,
     ):
         self.state_store = state_store
         self.account_store = account_store
@@ -187,8 +188,16 @@ class AccountSwitcher:
         self.otp_poll_interval_sec = float(otp_poll_interval_sec or 3.0)
         self.default_password = (default_password or "").strip()
         self.managed_domain = (managed_domain or "").strip().lstrip("@").lower()
+        self.on_account_rotate = on_account_rotate
         self._skipped_owners = set()
         self._delivered_otps = set()
+
+    def _notify_account_rotate(self, reason: str) -> None:
+        if callable(self.on_account_rotate):
+            try:
+                self.on_account_rotate(reason)
+            except Exception as exc:
+                self.logger.log("[PROXY] Rotate callback error (%s): %s" % (reason, exc))
 
     def _probe_account_and_sso(self) -> Tuple[str, str]:
         probe_fn = getattr(self.ui, "probe_sso_state", None)
@@ -455,6 +464,7 @@ class AccountSwitcher:
 
         self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
+        self._notify_account_rotate("switch_owner:%s" % owner)
         pw = self._resolve_password(owner)
         otp_cursor = self._snapshot_otp_cursor()
         switched, prepped, ui_detail = self._try_switch_or_prepare_login(owner, pw, cur)
@@ -497,6 +507,7 @@ class AccountSwitcher:
         )
         if cand:
             c_email = cand["email"]
+            self._notify_account_rotate("switch_account:%s" % c_email)
             c_pw = cand.get("password") or self._resolve_password(c_email)
             otp_cursor = self._snapshot_otp_cursor()
             switched, prepped, ui_detail = self._try_switch_or_prepare_login(c_email, c_pw, cur)
@@ -530,6 +541,7 @@ class AccountSwitcher:
         new_email_hint = ""
         otp_cursor_post = self._snapshot_otp_cursor()
         if self.create_account_cb is not None:
+            self._notify_account_rotate("create_account")
             self.logger.log("Khong con tai khoan trong slot trong accounts.json -> tu dong tao tai khoan ASUS moi bang Gmail IMAP OTP...")
             try:
                 self.create_account_cb()

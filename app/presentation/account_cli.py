@@ -13,6 +13,11 @@ from app.domain.policies import normalize_email, normalize_sn
 from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_ticket_from_input
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
+from app.infrastructure.proxy_guard import (
+    DEFAULT_PROXY_GUARD_URL,
+    ProxySessionController,
+    VALID_STRATEGIES,
+)
 from app.infrastructure.storage import (
     JsonAccountStore,
     JsonDeviceStateStore,
@@ -391,7 +396,58 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--ticket", default="", help="ASUS aticket 32-hex (hoac cookie / duong dan file .har); bo trong de tu lay qua WebView2 CDP")
     ap.add_argument("--website", default="vn", help="Ma website ASUS cho GetMyProducts (mac dinh: vn)")
     ap.add_argument("--dry-run", action="store_true", help="Chi xem truoc danh sach SN se xoa, khong goi DeleteMyRegProduct")
+    ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard")
+    ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
+    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard (vd: VN, US, JP)")
+    ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy")
+    ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip)")
+    ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")
+    ap.add_argument("--proxy-dynamic-clean", action="store_true", help="Bat dynamic_clean=true cho Proxy Guard")
+    ap.add_argument("--proxy-mode", choices=["", "upstream", "module"], default="", help="Che do proxy (upstream/module)")
+    ap.add_argument("--proxy", default="", help="Proxy du phong/truc tiep")
+    ap.add_argument("--proxy-file", default="", help="File danh sach proxy du phong")
+    ap.add_argument("--no-system-proxy", action="store_true", help="Khong cai WinINET system proxy")
+    ap.add_argument("--no-proxy", action="store_true", help="Tat proxy ngay ca khi proxy.enabled=true trong accounts_config.json")
+    ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP roi thoat")
     a = ap.parse_args(argv)
+
+    cfg_proxy = load_otp_config(a.config).proxy if os.path.exists(a.config) else None
+    cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_tag or a.proxy_dynamic_clean)
+    cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
+    proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
+    proxy_ctrl = None
+    if proxy_enabled:
+        base_cfg_dir = os.path.dirname(os.path.abspath(a.config)) or os.getcwd()
+        eff_use_pg = cli_pg or (bool(cfg_proxy.use_proxy_guard) if cfg_proxy else False) or (a.check_proxy and not a.proxy and not a.proxy_file)
+        eff_fb_proxy = a.proxy or (cfg_proxy.fallback_proxy if cfg_proxy else "")
+        eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
+        if eff_fb_file and not os.path.isabs(eff_fb_file):
+            eff_fb_file = os.path.join(base_cfg_dir, eff_fb_file)
+        proxy_ctrl = ProxySessionController(
+            use_proxy_guard=eff_use_pg,
+            proxy_guard_url=(a.proxy_guard_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
+            country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
+            strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "dynamic_clean"),
+            tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),
+            session_id=(a.proxy_session or (cfg_proxy.session_id if cfg_proxy else "")),
+            dynamic_clean=bool(a.proxy_dynamic_clean or (cfg_proxy.dynamic_clean if cfg_proxy else False)),
+            mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
+            fallback_proxy=eff_fb_proxy,
+            fallback_file=eff_fb_file,
+            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
+        )
+
+    if a.check_proxy:
+        assert proxy_ctrl is not None
+        try:
+            if not proxy_ctrl.start():
+                return 1
+            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
+            print(f"[PROXY CHECK] {'OK' if ok_ip else 'FAIL'} -> {ip_res}")
+            proxy_ctrl.report_result(success=ok_ip, status_code=(200 if ok_ip else None))
+            return 0 if ok_ip else 1
+        finally:
+            proxy_ctrl.stop()
 
     base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
     if a.doctor:
@@ -453,31 +509,41 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         total = max(1, int(a.count or 1))
         prompter = ConsolePrompter()
         created = 0
-        for idx in range(total):
-            if total > 1:
-                prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
-            rc = create_account_interactive(
-                cfg=cfg,
-                otp_client=otp_client,
-                account_store=pool,
-                clipboard=clipboard,
-                prompter=prompter,
-                ui=ui,
-                max_devices=a.max_devices,
-                custom_password=a.password,
-            )
-            if rc != 0:
+        if proxy_ctrl is not None:
+            proxy_ctrl.start()
+        try:
+            for idx in range(total):
+                if idx > 0 and proxy_ctrl is not None and proxy_ctrl.active:
+                    proxy_ctrl.rotate(reason=f"create_account:{idx + 1}")
                 if total > 1:
-                    prompter.print_line("[STOP] Dung sau %d/%d tai khoan." % (created, total))
-                return rc
-            created += 1
-            if idx + 1 < total:
-                pool.load()
-                if ui.is_running():
-                    prompter.print_line("[MyASUS] Dong popup 'Remember ASUS ID' (neu co) & dang xuat de tao tai khoan tiep...")
-                    ui.logout_current_account()
-                    time.sleep(1.0)
-        if total > 1:
-            prompter.print_line("\n[DONE] Da tao thanh cong %d/%d tai khoan." % (created, total))
-        return 0
+                    prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
+                rc = create_account_interactive(
+                    cfg=cfg,
+                    otp_client=otp_client,
+                    account_store=pool,
+                    clipboard=clipboard,
+                    prompter=prompter,
+                    ui=ui,
+                    max_devices=a.max_devices,
+                    custom_password=a.password,
+                )
+                if proxy_ctrl is not None and proxy_ctrl.active:
+                    proxy_ctrl.report_result(success=(rc == 0), status_code=(200 if rc == 0 else None))
+                if rc != 0:
+                    if total > 1:
+                        prompter.print_line("[STOP] Dung sau %d/%d tai khoan." % (created, total))
+                    return rc
+                created += 1
+                if idx + 1 < total:
+                    pool.load()
+                    if ui.is_running():
+                        prompter.print_line("[MyASUS] Dong popup 'Remember ASUS ID' (neu co) & dang xuat de tao tai khoan tiep...")
+                        ui.logout_current_account()
+                        time.sleep(1.0)
+            if total > 1:
+                prompter.print_line("\n[DONE] Da tao thanh cong %d/%d tai khoan." % (created, total))
+            return 0
+        finally:
+            if proxy_ctrl is not None:
+                proxy_ctrl.stop()
     return 0

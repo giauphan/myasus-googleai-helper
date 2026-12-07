@@ -8,5 +8,20 @@
   "default_account_password": "ChangeMe_StrongPass!2026",
   "max_devices_per_account": 2,
   "otp_timeout_sec": 120,
-  "otp_poll_interval_sec": 3.0
+  "otp_poll_interval_sec": 3.0,
+  "proxy": {
+    "enabled": false,
+    "use_proxy_guard": true,
+    "proxy_guard_url": "https://domain.example/custom/proxy-guard",
+    "country": "VN",
+    "strategy": "dynamic_clean",
+    "tag": "",
+    "session_id": "",
+    "dynamic_clean": false,
+    "mode": "upstream",
+    "fallback_proxy": "",
+    "fallback_file": "",
+    "rotate_per_device": false,
+    "apply_system_proxy": true
+  }
 }

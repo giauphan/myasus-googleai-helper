@@ -1,0 +1,940 @@
+# -*- coding: utf-8 -*-
+"""Proxy Guard (v1.42.0) client, local auth/SOCKS5 relay, and Windows WinINET proxy manager.
+
+Follows:
+  - docs/PROXY_GUARD_API_PAYLOAD_REFERENCE.md
+  - docs/PROXY_GUARD_INTEGRATION.md
+  - modules/proxy-guard/README.md
+
+Provides:
+  - ProxyGuardClient: POST /proxies/next, POST /proxies/report, POST /proxies/test, GET /proxies/list
+  - LocalAuthProxyRelay: stdlib 127.0.0.1 HTTP/CONNECT relay supporting upstream HTTP(S) auth
+    and SOCKS5 (RFC 1928 + RFC 1929) without triggering Windows credential popups in MyASUS/WebView2.
+  - WindowsSystemProxyManager: sets HKCU WinINET ProxyServer with localhost/CDP/gateway bypass
+    and broadcasts InternetSetOptionW refresh, with guaranteed RAII + atexit restore.
+  - ProxySessionController: orchestrates Proxy Guard leases, local fallback proxies, per-account
+    or per-device rotation, exit-IP verification, and /proxies/report health telemetry.
+"""
+
+import atexit
+import base64
+import ctypes
+from dataclasses import dataclass
+import json
+import os
+import select
+import socket
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+
+DEFAULT_PROXY_GUARD_URL = (
+    os.environ.get("PROXY_GUARD_URL")
+    or "https://gateway.genrostore.com/custom/proxy-guard"
+).rstrip("/")
+
+VALID_STRATEGIES = (
+    "round_robin",
+    "sticky_session",
+    "lowest_failures",
+    "random",
+    "dynamic_clean",
+)
+
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+@dataclass
+class ProxyLease:
+    """Normalized upstream proxy lease returned by Proxy Guard or parsed from a fallback list."""
+
+    proxy_id: str
+    protocol: str
+    host: str
+    port: int
+    username: str = ""
+    password: str = ""
+    country: str = ""
+    strategy_applied: str = ""
+    source: str = "proxy_guard"
+
+    def masked_url(self) -> str:
+        proto = (self.protocol or "http").lower()
+        if self.username:
+            return f"{proto}://{self.username}:***@{self.host}:{self.port}"
+        return f"{proto}://{self.host}:{self.port}"
+
+    def full_url(self) -> str:
+        proto = (self.protocol or "http").lower()
+        if self.username:
+            u = urllib.parse.quote(self.username, safe="")
+            p = urllib.parse.quote(self.password or "", safe="")
+            return f"{proto}://{u}:{p}@{self.host}:{self.port}"
+        return f"{proto}://{self.host}:{self.port}"
+
+
+def parse_proxy_url(raw: str, *, source: str = "direct_url") -> Optional[ProxyLease]:
+    """Parse http(s)://user:pass@host:port, socks5(h)://..., host:port:user:pass, or host:port."""
+    s = (raw or "").strip()
+    if not s or s.startswith("#"):
+        return None
+
+    # Shorthand host:port:user:pass (when no scheme present)
+    if "://" not in s:
+        parts = s.split(":")
+        if len(parts) == 4 and parts[1].isdigit():
+            host, port_s, user, pw = parts
+            return ProxyLease(
+                proxy_id=f"{host}:{port_s}",
+                protocol="http",
+                host=host.strip(),
+                port=int(port_s),
+                username=user,
+                password=pw,
+                source=source,
+            )
+        if len(parts) == 2 and parts[1].isdigit():
+            host, port_s = parts
+            return ProxyLease(
+                proxy_id=f"{host}:{port_s}",
+                protocol="http",
+                host=host.strip(),
+                port=int(port_s),
+                source=source,
+            )
+        s = "http://" + s
+
+    parsed = urllib.parse.urlparse(s)
+    if not parsed.hostname or not parsed.port:
+        return None
+    proto = (parsed.scheme or "http").lower()
+    if proto == "socks5h":
+        proto = "socks5"
+    user = urllib.parse.unquote(parsed.username) if parsed.username else ""
+    pw = urllib.parse.unquote(parsed.password) if parsed.password else ""
+    return ProxyLease(
+        proxy_id=f"{parsed.hostname}:{parsed.port}",
+        protocol=proto,
+        host=parsed.hostname,
+        port=int(parsed.port),
+        username=user,
+        password=pw,
+        source=source,
+    )
+
+
+def load_proxy_file(path: str) -> List[ProxyLease]:
+    """Load fallback proxies from a text file (one proxy per line, '#' comments ignored)."""
+    out: List[ProxyLease] = []
+    if not path or not os.path.exists(path):
+        return out
+    with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        for line in f:
+            lease = parse_proxy_url(line, source="proxy_file")
+            if lease is not None:
+                out.append(lease)
+    return out
+
+
+class ProxyGuardClient:
+    """REST client for Toolcase Gateway Proxy Guard (v1.42.0)."""
+
+    def __init__(self, base_url: str = DEFAULT_PROXY_GUARD_URL, timeout: float = 12.0):
+        self.base_url = (base_url or DEFAULT_PROXY_GUARD_URL).rstrip("/")
+        self.timeout = float(timeout or 12.0)
+        # Always bypass system proxy when talking to Proxy Guard itself to prevent loops.
+        self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _request_json(
+        self,
+        method: str,
+        path: str,
+        payload: Optional[Dict[str, Any]] = None,
+        timeout: Optional[float] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        url = self.base_url + "/" + path.lstrip("/")
+        data_bytes = None
+        headers = {
+            "Accept": "application/json",
+            "User-Agent": "myasus-googleai-helper/proxy-guard-client",
+        }
+        if payload is not None:
+            data_bytes = json.dumps(payload).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
+        try:
+            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+                return int(getattr(resp, "status", 200)), (json.loads(raw) if raw.strip() else {})
+        except urllib.error.HTTPError as he:
+            raw = ""
+            try:
+                raw = he.read().decode("utf-8", "replace")
+            except Exception:
+                pass
+            try:
+                parsed = json.loads(raw) if raw.strip() else {"error": str(he)}
+            except Exception:
+                parsed = {"error": raw or str(he)}
+            return int(he.code), parsed
+        except Exception as exc:
+            return 0, {"error": str(exc)}
+
+    def lease_next(
+        self,
+        *,
+        country: str = "",
+        strategy: str = "",
+        session_id: str = "",
+        tag: str = "",
+        preferred_id: str = "",
+        dynamic_clean: bool = False,
+        mode: str = "upstream",
+    ) -> Tuple[Optional[ProxyLease], str]:
+        """Call POST /proxies/next and return (ProxyLease | None, detail)."""
+        body: Dict[str, Any] = {}
+        if country:
+            body["country"] = country.strip().upper()
+        if strategy:
+            body["strategy"] = strategy.strip()
+        if session_id:
+            body["session_id"] = session_id.strip()
+        if tag:
+            body["tag"] = tag.strip()
+        if preferred_id:
+            body["preferred_id"] = preferred_id.strip()
+        if dynamic_clean:
+            body["dynamic_clean"] = True
+
+        status, data = self._request_json("POST", "/proxies/next", payload=body)
+        if status != 200 or not isinstance(data, dict):
+            err = data.get("error") if isinstance(data, dict) else str(data)
+            return None, f"HTTP {status}: {err or 'unavailable'}"
+
+        strat = str(data.get("strategy_applied") or strategy or "")
+        proxy_obj = data.get("proxy") if isinstance(data.get("proxy"), dict) else {}
+        proxy_id = str(proxy_obj.get("id") or "")
+        resolved_country = str(proxy_obj.get("country") or country or "")
+
+        if mode == "module":
+            mod = data.get("module_proxy") if isinstance(data.get("module_proxy"), dict) else {}
+            host = str(mod.get("server_address") or mod.get("host") or "")
+            port = int(mod.get("port") or 0)
+            if host and port > 0:
+                return (
+                    ProxyLease(
+                        proxy_id=proxy_id or f"{host}:{port}",
+                        protocol=str(mod.get("protocol") or "http").lower(),
+                        host=host,
+                        port=port,
+                        username=str(mod.get("account") or mod.get("username") or ""),
+                        password=str(mod.get("password") or ""),
+                        country=resolved_country,
+                        strategy_applied=strat,
+                        source="module_proxy",
+                    ),
+                    "ok",
+                )
+
+        # Default: direct upstream proxy leased by Proxy Guard
+        host = str(proxy_obj.get("host") or "")
+        port = int(proxy_obj.get("port") or 0)
+        auth = proxy_obj.get("auth") if isinstance(proxy_obj.get("auth"), dict) else {}
+        username = str(auth.get("username") or "")
+        password = str(auth.get("password") or "")
+        protocol = str(proxy_obj.get("protocol") or "http").lower()
+
+        if not host or port <= 0:
+            # Fallback to proxy.url or playwright_config
+            raw_url = str(proxy_obj.get("url") or "")
+            if raw_url:
+                parsed = parse_proxy_url(raw_url, source="proxy_guard")
+                if parsed is not None:
+                    parsed.proxy_id = proxy_id or parsed.proxy_id
+                    parsed.country = resolved_country
+                    parsed.strategy_applied = strat
+                    return parsed, "ok"
+            pw_cfg = data.get("playwright_config") if isinstance(data.get("playwright_config"), dict) else {}
+            srv = str(pw_cfg.get("server") or "")
+            parsed = parse_proxy_url(srv, source="proxy_guard")
+            if parsed is not None:
+                parsed.username = str(pw_cfg.get("username") or parsed.username)
+                parsed.password = str(pw_cfg.get("password") or parsed.password)
+                parsed.proxy_id = proxy_id or parsed.proxy_id
+                parsed.country = resolved_country
+                parsed.strategy_applied = strat
+                return parsed, "ok"
+            return None, "proxy-guard response missing host/port"
+
+        if protocol == "socks5h":
+            protocol = "socks5"
+        return (
+            ProxyLease(
+                proxy_id=proxy_id or f"{host}:{port}",
+                protocol=protocol,
+                host=host,
+                port=port,
+                username=username,
+                password=password,
+                country=resolved_country,
+                strategy_applied=strat,
+                source="proxy_guard",
+            ),
+            "ok",
+        )
+
+    def report_health(
+        self,
+        proxy_id: str,
+        *,
+        success: bool,
+        status_code: Optional[int] = None,
+        rate_limited: bool = False,
+        auth_error: bool = False,
+        forwarded_requests: int = 0,
+        bytes_tx: int = 0,
+        bytes_rx: int = 0,
+    ) -> bool:
+        """Report health & optional traffic telemetry to POST /proxies/report."""
+        if not proxy_id:
+            return False
+        body: Dict[str, Any] = {
+            "id": proxy_id,
+            "success": bool(success),
+        }
+        if status_code is not None:
+            body["status_code"] = int(status_code)
+        if rate_limited:
+            body["rate_limited"] = True
+        if auth_error:
+            body["auth_error"] = True
+        if forwarded_requests > 0:
+            body["forwarded_requests"] = int(forwarded_requests)
+        if bytes_tx > 0:
+            body["bytes_tx"] = int(bytes_tx)
+        if bytes_rx > 0:
+            body["bytes_rx"] = int(bytes_rx)
+        status, _ = self._request_json("POST", "/proxies/report", payload=body, timeout=6.0)
+        return status == 200
+
+    def list_proxies(self) -> Tuple[int, Dict[str, Any]]:
+        return self._request_json("GET", "/proxies/list")
+
+    def test_proxy(
+        self,
+        *,
+        proxy_id: str = "",
+        url: str = "",
+        target_url: str = "http://api.ipify.org?format=json",
+    ) -> Tuple[int, Dict[str, Any]]:
+        body: Dict[str, Any] = {"target_url": target_url}
+        if proxy_id:
+            body["id"] = proxy_id
+        if url:
+            body["url"] = url
+        return self._request_json("POST", "/proxies/test", payload=body, timeout=20.0)
+
+
+def _recv_until(sock: socket.socket, marker: bytes, max_bytes: int = 65536) -> bytes:
+    buf = bytearray()
+    while marker not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) >= max_bytes:
+            break
+    return bytes(buf)
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("socket closed during handshake")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def _dial_socks5(lease: ProxyLease, dst_host: str, dst_port: int, timeout: float = 15.0) -> socket.socket:
+    """Open a TCP tunnel to dst_host:dst_port through an upstream SOCKS5 proxy (RFC 1928 + RFC 1929)."""
+    sock = socket.create_connection((lease.host, lease.port), timeout=timeout)
+    try:
+        sock.settimeout(timeout)
+        has_auth = bool(lease.username)
+        methods = b"\x00\x02" if has_auth else b"\x00"
+        sock.sendall(bytes([0x05, len(methods)]) + methods)
+        ver, chosen = _recv_exact(sock, 2)
+        if ver != 0x05 or chosen == 0xFF:
+            raise OSError(f"SOCKS5 auth negotiation failed (ver={ver}, method={chosen})")
+        if chosen == 0x02:
+            u_b = (lease.username or "").encode("utf-8")
+            p_b = (lease.password or "").encode("utf-8")
+            sock.sendall(bytes([0x01, len(u_b)]) + u_b + bytes([len(p_b)]) + p_b)
+            aver, astatus = _recv_exact(sock, 2)
+            if aver != 0x01 or astatus != 0x00:
+                raise PermissionError(f"SOCKS5 authentication rejected (status={astatus})")
+
+        host_b = dst_host.encode("idna")
+        req = bytes([0x05, 0x01, 0x00, 0x03, len(host_b)]) + host_b + struct.pack("!H", int(dst_port))
+        sock.sendall(req)
+        hdr = _recv_exact(sock, 4)
+        if hdr[0] != 0x05 or hdr[1] != 0x00:
+            raise OSError(f"SOCKS5 CONNECT failed (rep={hdr[1]})")
+        atyp = hdr[3]
+        if atyp == 0x01:
+            _recv_exact(sock, 4 + 2)
+        elif atyp == 0x03:
+            alen = _recv_exact(sock, 1)[0]
+            _recv_exact(sock, alen + 2)
+        elif atyp == 0x04:
+            _recv_exact(sock, 16 + 2)
+        return sock
+    except Exception:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        raise
+
+
+def _parse_host_port(authority: str, default_port: int) -> Tuple[str, int]:
+    s = (authority or "").strip()
+    if s.startswith("["):
+        end = s.find("]")
+        host = s[1:end] if end > 0 else s
+        rest = s[end + 1 :] if end > 0 else ""
+        if rest.startswith(":") and rest[1:].isdigit():
+            return host, int(rest[1:])
+        return host, default_port
+    if ":" in s:
+        h, p = s.rsplit(":", 1)
+        if p.isdigit():
+            return h, int(p)
+    return s, default_port
+
+
+class LocalAuthProxyRelay:
+    """Local 127.0.0.1 HTTP/CONNECT proxy relay that injects upstream auth or dials SOCKS5."""
+
+    def __init__(self, initial_lease: Optional[ProxyLease] = None, bypass_hosts: Optional[List[str]] = None):
+        self._lock = threading.Lock()
+        self._lease: Optional[ProxyLease] = initial_lease
+        self._bypass_hosts = set(_LOOPBACK_HOSTS)
+        if bypass_hosts:
+            for h in bypass_hosts:
+                if h:
+                    self._bypass_hosts.add(h.strip().lower())
+        self._srv: Optional[socket.socket] = None
+        self._port: int = 0
+        self._stop_ev = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._stats_lock = threading.Lock()
+        self._forwarded = 0
+        self._bytes_tx = 0
+        self._bytes_rx = 0
+        self._last_upstream_status = 0
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    @property
+    def local_address(self) -> str:
+        return f"127.0.0.1:{self._port}"
+
+    @property
+    def local_url(self) -> str:
+        return f"http://127.0.0.1:{self._port}"
+
+    def set_lease(self, lease: Optional[ProxyLease]) -> None:
+        with self._lock:
+            self._lease = lease
+
+    def get_lease(self) -> Optional[ProxyLease]:
+        with self._lock:
+            return self._lease
+
+    def snapshot_and_reset_stats(self) -> Tuple[int, int, int, int]:
+        with self._stats_lock:
+            res = (self._forwarded, self._bytes_tx, self._bytes_rx, self._last_upstream_status)
+            self._forwarded = 0
+            self._bytes_tx = 0
+            self._bytes_rx = 0
+            self._last_upstream_status = 0
+            return res
+
+    def start(self) -> int:
+        if self._srv is not None:
+            return self._port
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(64)
+        srv.settimeout(0.5)
+        self._srv = srv
+        self._port = int(srv.getsockname()[1])
+        self._stop_ev.clear()
+        self._thread = threading.Thread(target=self._accept_loop, name="local-proxy-relay", daemon=True)
+        self._thread.start()
+        return self._port
+
+    def stop(self) -> None:
+        self._stop_ev.set()
+        srv = self._srv
+        self._srv = None
+        if srv is not None:
+            try:
+                srv.close()
+            except Exception:
+                pass
+
+    def _accept_loop(self) -> None:
+        while not self._stop_ev.is_set() and self._srv is not None:
+            try:
+                client, _addr = self._srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            t = threading.Thread(target=self._handle_client, args=(client,), daemon=True)
+            t.start()
+
+    def _record_tx_rx(self, tx: int, rx: int) -> None:
+        with self._stats_lock:
+            self._bytes_tx += tx
+            self._bytes_rx += rx
+
+    def _pipe(self, a: socket.socket, b: socket.socket) -> None:
+        a.setblocking(False)
+        b.setblocking(False)
+        sockets = [a, b]
+        try:
+            while not self._stop_ev.is_set():
+                r, _, _ = select.select(sockets, [], [], 2.0)
+                if not r:
+                    continue
+                for s in r:
+                    try:
+                        data = s.recv(16384)
+                    except OSError:
+                        return
+                    if not data:
+                        return
+                    dst = b if s is a else a
+                    try:
+                        dst.sendall(data)
+                    except OSError:
+                        return
+                    if s is a:
+                        self._record_tx_rx(len(data), 0)
+                    else:
+                        self._record_tx_rx(0, len(data))
+        except Exception:
+            pass
+
+    def _is_bypassed(self, host: str) -> bool:
+        hl = (host or "").strip().lower()
+        return hl in self._bypass_hosts or hl.endswith(".local")
+
+    def _handle_client(self, client: socket.socket) -> None:
+        upstream: Optional[socket.socket] = None
+        try:
+            client.settimeout(15.0)
+            raw = _recv_until(client, b"\r\n\r\n")
+            if not raw:
+                return
+            sep_idx = raw.find(b"\r\n\r\n")
+            if sep_idx < 0:
+                return
+            head_bytes = raw[:sep_idx]
+            rest_bytes = raw[sep_idx + 4 :]
+            lines = head_bytes.decode("latin-1", "replace").split("\r\n")
+            if not lines:
+                return
+            req_parts = lines[0].split(" ", 2)
+            if len(req_parts) < 3:
+                return
+            method, target, version = req_parts
+            lease = self.get_lease()
+
+            if method.upper() == "CONNECT":
+                dst_host, dst_port = _parse_host_port(target, 443)
+                if lease is None or self._is_bypassed(dst_host):
+                    upstream = socket.create_connection((dst_host, dst_port), timeout=15.0)
+                    client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                elif lease.protocol == "socks5":
+                    upstream = _dial_socks5(lease, dst_host, dst_port, timeout=15.0)
+                    client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                else:
+                    upstream = socket.create_connection((lease.host, lease.port), timeout=15.0)
+                    upstream.settimeout(15.0)
+                    out_lines = [f"CONNECT {dst_host}:{dst_port} {version}", f"Host: {dst_host}:{dst_port}"]
+                    if lease.username:
+                        tok = base64.b64encode(f"{lease.username}:{lease.password}".encode("utf-8")).decode("ascii")
+                        out_lines.append(f"Proxy-Authorization: Basic {tok}")
+                    out_lines.append("Proxy-Connection: Keep-Alive")
+                    upstream.sendall(("\r\n".join(out_lines) + "\r\n\r\n").encode("latin-1"))
+                    resp_raw = _recv_until(upstream, b"\r\n\r\n")
+                    first_line = resp_raw.split(b"\r\n", 1)[0].decode("latin-1", "replace")
+                    parts = first_line.split(" ", 2)
+                    code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 502
+                    with self._stats_lock:
+                        self._last_upstream_status = code
+                    if code != 200:
+                        client.sendall(resp_raw or b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                        return
+                    client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    extra_idx = resp_raw.find(b"\r\n\r\n")
+                    if extra_idx >= 0 and len(resp_raw) > extra_idx + 4:
+                        client.sendall(resp_raw[extra_idx + 4 :])
+
+                with self._stats_lock:
+                    self._forwarded += 1
+                if rest_bytes:
+                    upstream.sendall(rest_bytes)
+                self._pipe(client, upstream)
+                return
+
+            # Plain HTTP request forwarding
+            parsed_url = urllib.parse.urlparse(target)
+            dst_host = parsed_url.hostname or ""
+            dst_port = parsed_url.port or 80
+            if not dst_host:
+                for ln in lines[1:]:
+                    if ln.lower().startswith("host:"):
+                        dst_host, dst_port = _parse_host_port(ln.split(":", 1)[1], 80)
+                        break
+            if not dst_host:
+                client.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+                return
+
+            if lease is None or self._is_bypassed(dst_host) or lease.protocol == "socks5":
+                if lease is not None and lease.protocol == "socks5" and not self._is_bypassed(dst_host):
+                    upstream = _dial_socks5(lease, dst_host, dst_port, timeout=15.0)
+                else:
+                    upstream = socket.create_connection((dst_host, dst_port), timeout=15.0)
+                path_q = parsed_url.path or "/"
+                if parsed_url.query:
+                    path_q += "?" + parsed_url.query
+                fwd_lines = [f"{method} {path_q} {version}"]
+                for ln in lines[1:]:
+                    if not ln.lower().startswith(("proxy-connection:", "proxy-authorization:")):
+                        fwd_lines.append(ln)
+                upstream.sendall(("\r\n".join(fwd_lines) + "\r\n\r\n").encode("latin-1") + rest_bytes)
+            else:
+                upstream = socket.create_connection((lease.host, lease.port), timeout=15.0)
+                fwd_lines = [lines[0]]
+                for ln in lines[1:]:
+                    if not ln.lower().startswith("proxy-authorization:"):
+                        fwd_lines.append(ln)
+                if lease.username:
+                    tok = base64.b64encode(f"{lease.username}:{lease.password}".encode("utf-8")).decode("ascii")
+                    fwd_lines.append(f"Proxy-Authorization: Basic {tok}")
+                upstream.sendall(("\r\n".join(fwd_lines) + "\r\n\r\n").encode("latin-1") + rest_bytes)
+
+            with self._stats_lock:
+                self._forwarded += 1
+            self._pipe(client, upstream)
+        except Exception:
+            try:
+                client.sendall(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+            except Exception:
+                pass
+        finally:
+            for s in (upstream, client):
+                if s is not None:
+                    try:
+                        s.close()
+                    except Exception:
+                        pass
+
+
+class WindowsSystemProxyManager:
+    """Applies and restores HKCU WinINET system proxy so MyASUS & WebView2 use the local relay."""
+
+    _REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    _INTERNET_OPTION_REFRESH = 37
+    _INTERNET_OPTION_SETTINGS_CHANGED = 39
+
+    def __init__(self):
+        self._saved = False
+        self._applied = False
+        self._orig_enable: Optional[int] = None
+        self._orig_server: Optional[str] = None
+        self._orig_override: Optional[str] = None
+        atexit.register(self.restore)
+
+    def _notify_wininet(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            wininet = ctypes.windll.wininet
+            wininet.InternetSetOptionW(0, self._INTERNET_OPTION_SETTINGS_CHANGED, 0, 0)
+            wininet.InternetSetOptionW(0, self._INTERNET_OPTION_REFRESH, 0, 0)
+        except Exception:
+            pass
+
+    def apply(self, proxy_server: str, bypass_hosts: Optional[List[str]] = None) -> bool:
+        if sys.platform != "win32":
+            return False
+        try:
+            import winreg
+        except Exception:
+            return False
+
+        overrides = ["<local>", "127.0.0.1", "localhost", "*.local"]
+        if bypass_hosts:
+            for h in bypass_hosts:
+                hl = (h or "").strip().lower()
+                if hl and hl not in overrides:
+                    overrides.append(hl)
+        override_str = ";".join(overrides)
+
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._REG_PATH, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+                if not self._saved:
+                    try:
+                        self._orig_enable = int(winreg.QueryValueEx(key, "ProxyEnable")[0])
+                    except FileNotFoundError:
+                        self._orig_enable = None
+                    try:
+                        self._orig_server = str(winreg.QueryValueEx(key, "ProxyServer")[0])
+                    except FileNotFoundError:
+                        self._orig_server = None
+                    try:
+                        self._orig_override = str(winreg.QueryValueEx(key, "ProxyOverride")[0])
+                    except FileNotFoundError:
+                        self._orig_override = None
+                    self._saved = True
+
+                winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 1)
+                winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, proxy_server)
+                winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, override_str)
+            self._applied = True
+            self._notify_wininet()
+            return True
+        except Exception:
+            return False
+
+    def restore(self) -> None:
+        if not self._applied or sys.platform != "win32":
+            return
+        self._applied = False
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self._REG_PATH, 0, winreg.KEY_WRITE) as key:
+                if self._orig_enable is None:
+                    try:
+                        winreg.DeleteValue(key, "ProxyEnable")
+                    except FileNotFoundError:
+                        pass
+                else:
+                    winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, int(self._orig_enable))
+
+                if self._orig_server is None:
+                    try:
+                        winreg.DeleteValue(key, "ProxyServer")
+                    except FileNotFoundError:
+                        pass
+                else:
+                    winreg.SetValueEx(key, "ProxyServer", 0, winreg.REG_SZ, self._orig_server)
+
+                if self._orig_override is None:
+                    try:
+                        winreg.DeleteValue(key, "ProxyOverride")
+                    except FileNotFoundError:
+                        pass
+                else:
+                    winreg.SetValueEx(key, "ProxyOverride", 0, winreg.REG_SZ, self._orig_override)
+            self._notify_wininet()
+        except Exception:
+            pass
+
+
+class ProxySessionController:
+    """Manages Proxy Guard leasing, fallback pool, local relay, WinINET routing, and health reporting."""
+
+    def __init__(
+        self,
+        *,
+        use_proxy_guard: bool = False,
+        proxy_guard_url: str = DEFAULT_PROXY_GUARD_URL,
+        country: str = "",
+        strategy: str = "dynamic_clean",
+        tag: str = "",
+        session_id: str = "",
+        dynamic_clean: bool = False,
+        mode: str = "upstream",
+        fallback_proxy: str = "",
+        fallback_file: str = "",
+        apply_system_proxy: bool = True,
+        rotate_per_device: bool = False,
+        logger=None,
+    ):
+        self.use_proxy_guard = bool(use_proxy_guard)
+        self.proxy_guard_url = (proxy_guard_url or DEFAULT_PROXY_GUARD_URL).rstrip("/")
+        self.country = (country or "").strip().upper()
+        self.strategy = (strategy or "").strip()
+        self.tag = (tag or "").strip()
+        self.session_id = (session_id or "").strip()
+        self.dynamic_clean = bool(dynamic_clean)
+        self.mode = (mode or "upstream").strip().lower()
+        self.apply_system_proxy = bool(apply_system_proxy)
+        self.rotate_per_device = bool(rotate_per_device)
+        self.logger = logger
+
+        self._client = ProxyGuardClient(self.proxy_guard_url) if self.use_proxy_guard else None
+        self._fallbacks: List[ProxyLease] = []
+        if fallback_proxy:
+            p = parse_proxy_url(fallback_proxy, source="direct_url")
+            if p is not None:
+                self._fallbacks.append(p)
+        if fallback_file:
+            self._fallbacks.extend(load_proxy_file(fallback_file))
+        self._fb_idx = 0
+
+        gw_host = urllib.parse.urlparse(self.proxy_guard_url).hostname or ""
+        self._bypass_hosts = [h for h in (gw_host,) if h]
+        self._relay = LocalAuthProxyRelay(bypass_hosts=self._bypass_hosts)
+        self._win_proxy = WindowsSystemProxyManager()
+        self._started = False
+        self._current_lease: Optional[ProxyLease] = None
+
+    @property
+    def active(self) -> bool:
+        return self._started and self._current_lease is not None
+
+    @property
+    def current_lease(self) -> Optional[ProxyLease]:
+        return self._current_lease
+
+    def _log(self, msg: str) -> None:
+        if self.logger:
+            self.logger.log(msg)
+        else:
+            print(msg, flush=True)
+
+    def _pick_lease(self, session_override: str = "") -> Tuple[Optional[ProxyLease], str]:
+        if self._client is not None:
+            lease, detail = self._client.lease_next(
+                country=self.country,
+                strategy=self.strategy,
+                session_id=session_override or self.session_id,
+                tag=self.tag,
+                dynamic_clean=self.dynamic_clean,
+                mode=self.mode,
+            )
+            if lease is not None:
+                return lease, "proxy_guard"
+            self._log("[PROXY] Proxy Guard lease failed (%s) -> checking local fallback..." % detail)
+
+        if self._fallbacks:
+            lease = self._fallbacks[self._fb_idx % len(self._fallbacks)]
+            self._fb_idx += 1
+            return lease, lease.source
+        return None, "no_proxy"
+
+    def start(self) -> bool:
+        lease, src = self._pick_lease()
+        if lease is None:
+            self._log("[PROXY] Khong lay duoc proxy nao (pool rong hoac loi ket noi) -> chay direct.")
+            return False
+        self._current_lease = lease
+        self._relay.set_lease(lease)
+        port = self._relay.start()
+        self._started = True
+        if self.apply_system_proxy:
+            ok_sys = self._win_proxy.apply(f"127.0.0.1:{port}", bypass_hosts=self._bypass_hosts)
+            sys_tag = f"WinINET=127.0.0.1:{port}" if ok_sys else "WinINET=FAILED"
+        else:
+            sys_tag = "WinINET=disabled"
+        self._log(
+            "[PROXY] Active [%s]: %s (id=%s country=%s strategy=%s) | local=%s"
+            % (src, lease.masked_url(), lease.proxy_id, lease.country or "-", lease.strategy_applied or "-", sys_tag)
+        )
+        return True
+
+    def rotate(self, reason: str = "", session_id: str = "") -> bool:
+        if not self._started:
+            return self.start()
+        # Flush any recorded stats for the previous lease before rotating.
+        prev = self._current_lease
+        if prev is not None and self._client is not None and prev.source in ("proxy_guard", "module_proxy"):
+            fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
+            if fwd > 0 or last_st in (403, 407, 429):
+                self._client.report_health(
+                    prev.proxy_id,
+                    success=(last_st not in (403, 407, 429)),
+                    status_code=(last_st or None),
+                    auth_error=(last_st == 407),
+                    rate_limited=(last_st in (403, 429)),
+                    forwarded_requests=fwd,
+                    bytes_tx=tx,
+                    bytes_rx=rx,
+                )
+
+        lease, src = self._pick_lease(session_override=session_id)
+        if lease is None:
+            return False
+        self._current_lease = lease
+        self._relay.set_lease(lease)
+        self._log(
+            "[PROXY] Rotated (%s) -> [%s] %s (id=%s country=%s strategy=%s)"
+            % (reason or "next", src, lease.masked_url(), lease.proxy_id, lease.country or "-", lease.strategy_applied or "-")
+        )
+        return True
+
+    def report_result(
+        self,
+        *,
+        success: bool,
+        status_code: Optional[int] = None,
+        rate_limited: bool = False,
+        auth_error: bool = False,
+    ) -> None:
+        lease = self._current_lease
+        if lease is None or self._client is None or lease.source not in ("proxy_guard", "module_proxy"):
+            return
+        fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
+        eff_code = status_code if status_code is not None else (last_st or None)
+        eff_auth = auth_error or (eff_code == 407)
+        eff_rl = rate_limited or (eff_code in (403, 429))
+        self._client.report_health(
+            lease.proxy_id,
+            success=bool(success and not eff_auth and not eff_rl),
+            status_code=eff_code,
+            rate_limited=eff_rl,
+            auth_error=eff_auth,
+            forwarded_requests=fwd,
+            bytes_tx=tx,
+            bytes_rx=rx,
+        )
+
+    def verify_exit_ip(self, target_url: str = "https://api.ipify.org?format=json", timeout: float = 12.0) -> Tuple[bool, str]:
+        """Probe exit IP through the local relay to verify end-to-end proxy connectivity."""
+        if not self._started:
+            return False, "proxy relay not started"
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({"http": self._relay.local_url, "https": self._relay.local_url})
+        )
+        try:
+            with opener.open(target_url, timeout=timeout) as resp:
+                body = resp.read().decode("utf-8", "replace").strip()
+                return True, body
+        except Exception as exc:
+            return False, str(exc)
+
+    def stop(self) -> None:
+        if self._started:
+            self._win_proxy.restore()
+            self._relay.stop()
+            self._started = False
+            self._log("[PROXY] Da tat local proxy relay va khoi phuc cau hinh mang Windows.")

@@ -10,7 +10,7 @@ import time
 import xml.etree.ElementTree as ET
 import zipfile
 
-from app.domain.models import DEFAULT_MAX_DEVICES, DEFAULT_WAIT_HOURS, DeviceEntry, OtpConfig
+from app.domain.models import DEFAULT_MAX_DEVICES, DEFAULT_WAIT_HOURS, DeviceEntry, OtpConfig, ProxyConfig
 from app.domain.parsers import extract_google_offer_url
 from app.domain.policies import (
     apply_outcome_to_record,
@@ -587,6 +587,22 @@ def load_otp_config(path: str) -> OtpConfig:
         return OtpConfig()
     with open(path, encoding="utf-8") as f:
         raw = json.load(f)
+    p_raw = raw.get("proxy") if isinstance(raw.get("proxy"), dict) else {}
+    proxy_cfg = ProxyConfig(
+        enabled=bool(p_raw.get("enabled", False)),
+        use_proxy_guard=bool(p_raw.get("use_proxy_guard", True)),
+        proxy_guard_url=str(p_raw.get("proxy_guard_url") or "https://gateway.genrostore.com/custom/proxy-guard").strip(),
+        country=str(p_raw.get("country") or "").strip().upper(),
+        strategy=str(p_raw.get("strategy") or "dynamic_clean").strip(),
+        tag=str(p_raw.get("tag") or "").strip(),
+        session_id=str(p_raw.get("session_id") or "").strip(),
+        dynamic_clean=bool(p_raw.get("dynamic_clean", False)),
+        mode=str(p_raw.get("mode") or "upstream").strip().lower(),
+        fallback_proxy=str(p_raw.get("fallback_proxy") or "").strip(),
+        fallback_file=str(p_raw.get("fallback_file") or "").strip(),
+        rotate_per_device=bool(p_raw.get("rotate_per_device", False)),
+        apply_system_proxy=bool(p_raw.get("apply_system_proxy", True)),
+    )
     return OtpConfig(
         imap_host=raw.get("imap_host", "imap.gmail.com"),
         imap_port=int(raw.get("imap_port", 993) or 993),
@@ -598,4 +614,5 @@ def load_otp_config(path: str) -> OtpConfig:
         max_devices_per_account=int(raw.get("max_devices_per_account", DEFAULT_MAX_DEVICES) or DEFAULT_MAX_DEVICES),
         otp_timeout_sec=float(raw.get("otp_timeout_sec", 120.0) or 120.0),
         otp_poll_interval_sec=float(raw.get("otp_poll_interval_sec", 3.0) or 3.0),
+        proxy=proxy_cfg,
     )

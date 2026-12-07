@@ -33,6 +33,7 @@ class RedeemBatchService:
         account_switcher: AccountSwitcher,
         saved_link_reader: Optional[Callable[[str], str]] = None,
         sleep_fn: Optional[Callable[[float], None]] = None,
+        proxy_controller=None,
     ):
         self.state_store = state_store
         self.account_store = account_store
@@ -44,6 +45,7 @@ class RedeemBatchService:
         self.account_switcher = account_switcher
         self.saved_link_reader = saved_link_reader
         self.sleep_fn = sleep_fn
+        self.proxy_controller = proxy_controller
 
     def refresh_report(self, report_path: str, devices=None, eligible_subs=None) -> int:
         if not report_path:
@@ -114,6 +116,11 @@ class RedeemBatchService:
             link = self.saved_link_reader(sn)
 
         ev_set = set(res.events)
+        if self.proxy_controller is not None and getattr(self.proxy_controller, "active", False) and not opts.dry_run:
+            if res.exit_code == 0 or link or "REDEEMED" in ev_set or "WAIT_24H" in ev_set:
+                self.proxy_controller.report_result(success=True, status_code=200)
+            elif "TRANSIENT_ERR" in ev_set or "SERVER_ERR" in ev_set:
+                self.proxy_controller.report_result(success=False, status_code=429, rate_limited=True)
         effective_sub = expected_sub
         if not effective_sub:
             if "SUB_PRO" in ev_set:
@@ -241,6 +248,14 @@ class RedeemBatchService:
 
                 if ran_live > 0 and opts.device_delay > 0 and not opts.dry_run and self.sleep_fn:
                     self.sleep_fn(opts.device_delay)
+                if (
+                    ran_live > 0
+                    and not opts.dry_run
+                    and self.proxy_controller is not None
+                    and getattr(self.proxy_controller, "active", False)
+                    and getattr(self.proxy_controller, "rotate_per_device", False)
+                ):
+                    self.proxy_controller.rotate(reason=f"device:{dev.sn}", session_id=dev.sn)
                 ran_live += 1
                 self.logger.log("=== [%d/%d] SN=%s MODEL=%s (%s) CN=%s [%s] (acc=%s) ===" % (
                     idx, len(devices), dev.sn, dev.model, sub_label, dev.cn, skip_why, active_acc or "-"))

@@ -15,6 +15,11 @@ from app.infrastructure.browser_history import BrowserHistoryOfferFinder
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.memory_patcher import DeviceInjectSubprocessPatcher
 from app.infrastructure.myasus_uia import PS_TEMPLATE, PowerShellMyAsusUiDriver
+from app.infrastructure.proxy_guard import (
+    DEFAULT_PROXY_GUARD_URL,
+    ProxySessionController,
+    VALID_STRATEGIES,
+)
 from app.infrastructure.storage import (
     CsvAndXlsxOfferStore,
     CsvStatusReportStore,
@@ -75,6 +80,7 @@ def build_redeem_service(
     gmail_config: str,
     max_per_account: int,
     logger: FileLogger,
+    proxy_controller: ProxySessionController = None,
 ):
     state_store = JsonDeviceStateStore(state_file)
     account_store = JsonAccountStore(accounts_file, default_max_devices=max(1, max_per_account))
@@ -130,6 +136,11 @@ def build_redeem_service(
         otp_poll_interval_sec=(otp_cfg.otp_poll_interval_sec if otp_cfg else 3.0),
         default_password=(otp_cfg.default_account_password if otp_cfg else ""),
         managed_domain=(otp_cfg.email_domain if otp_cfg else ""),
+        on_account_rotate=(
+            (lambda reason: proxy_controller.rotate(reason=reason))
+            if proxy_controller is not None
+            else None
+        ),
     )
     service = RedeemBatchService(
         state_store=state_store,
@@ -142,6 +153,7 @@ def build_redeem_service(
         account_switcher=switcher,
         saved_link_reader=lambda sn: read_saved_activation_link(base_dir, sn),
         sleep_fn=time.sleep,
+        proxy_controller=proxy_controller,
     )
     return service, state_store, account_store, ui, switcher
 
@@ -192,6 +204,21 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--no-engine", action="store_true", help="不自动起注入守护")
     ap.add_argument("--ps1-only", action="store_true", help="只生成 ps1 到当前目录")
+    # Proxy Guard & fallback proxy options
+    ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard (/proxies/next + /proxies/report)")
+    ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
+    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard (vd: VN, US, JP)")
+    ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy (mac dinh lay tu accounts_config.json hoac dynamic_clean)")
+    ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip, mobile)")
+    ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")
+    ap.add_argument("--proxy-dynamic-clean", action="store_true", help="Bat dynamic_clean=true cho Proxy Guard")
+    ap.add_argument("--proxy-mode", choices=["", "upstream", "module"], default="", help="upstream = dung proxy upstream tu /proxies/next; module = dung :3128 module_proxy")
+    ap.add_argument("--proxy", default="", help="Proxy du phong/truc tiep (http://user:pass@host:port, socks5://..., host:port:user:pass)")
+    ap.add_argument("--proxy-file", default="", help="File danh sach proxy du phong (moi dong 1 proxy, vd: proxies.txt)")
+    ap.add_argument("--rotate-proxy-per-device", action="store_true", help="Xoay proxy moi truoc moi thiet bi (mac dinh xoay theo tai khoan)")
+    ap.add_argument("--no-system-proxy", action="store_true", help="Khong cai WinINET system proxy (chi chay local relay)")
+    ap.add_argument("--no-proxy", action="store_true", help="Tat proxy ngay ca khi proxy.enabled=true trong accounts_config.json")
+    ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP qua local relay roi thoat")
     a = ap.parse_args(argv)
 
     logger = FileLogger(log_path)
@@ -202,6 +229,49 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         logger.log("已生成 %s" % out)
         return 0
 
+    cfg_proxy = load_otp_config(a.gmail_config).proxy if os.path.exists(a.gmail_config) else None
+    cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_tag or a.proxy_dynamic_clean)
+    cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
+    proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
+    proxy_ctrl = None
+    if proxy_enabled:
+        eff_use_pg = cli_pg or (bool(cfg_proxy.use_proxy_guard) if cfg_proxy else False) or (a.check_proxy and not a.proxy and not a.proxy_file)
+        eff_fb_proxy = a.proxy or (cfg_proxy.fallback_proxy if cfg_proxy else "")
+        eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
+        if eff_fb_file and not os.path.isabs(eff_fb_file):
+            eff_fb_file = os.path.join(base_dir, eff_fb_file)
+        proxy_ctrl = ProxySessionController(
+            use_proxy_guard=eff_use_pg,
+            proxy_guard_url=(a.proxy_guard_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
+            country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
+            strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "dynamic_clean"),
+            tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),
+            session_id=(a.proxy_session or (cfg_proxy.session_id if cfg_proxy else "")),
+            dynamic_clean=bool(a.proxy_dynamic_clean or (cfg_proxy.dynamic_clean if cfg_proxy else False)),
+            mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
+            fallback_proxy=eff_fb_proxy,
+            fallback_file=eff_fb_file,
+            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
+            rotate_per_device=bool(a.rotate_proxy_per_device or (cfg_proxy.rotate_per_device if cfg_proxy else False)),
+            logger=logger,
+        )
+
+    if a.check_proxy:
+        assert proxy_ctrl is not None
+        try:
+            if not proxy_ctrl.start():
+                return 1
+            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
+            if ok_ip:
+                logger.log("[PROXY CHECK] OK -> exit IP: %s" % ip_res)
+                proxy_ctrl.report_result(success=True, status_code=200)
+                return 0
+            logger.log("[PROXY CHECK] FAIL -> %s" % ip_res)
+            proxy_ctrl.report_result(success=False)
+            return 1
+        finally:
+            proxy_ctrl.stop()
+
     service, state_store, account_store, ui, switcher = build_redeem_service(
         base_dir=base_dir,
         state_file=a.state_file,
@@ -209,6 +279,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         gmail_config=a.gmail_config,
         max_per_account=a.max_per_account,
         logger=logger,
+        proxy_controller=proxy_ctrl,
     )
     eligible_subs = load_eligible_subs(
         os.path.join(base_dir, "eligible_models.json"),
@@ -232,23 +303,82 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     if not a.no_engine and not a.dry_run:
         ui.has_competing_injector()
 
-    if a.cn:
-        if not re.fullmatch(r"[A-Za-z0-9]{2,8}", a.cn):
-            logger.log("--cn 看起来不对：Check Number 一般是 4 位字母数字")
-            return 2
-        if a.sn and not a.sn.isalnum():
-            logger.log("--sn 只能是大写字母和数字")
-            return 2
-        active_acc = ""
-        if a.sn and not a.no_account_switch:
-            active_acc, ok_acc = switcher.ensure_for_device(
-                a.sn, max_per_account=a.max_per_account, dry_run=a.dry_run
-            )
-            if not ok_acc:
+    if proxy_ctrl is not None and not a.dry_run:
+        if proxy_ctrl.start():
+            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
+            logger.log("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
+
+    try:
+        if a.cn:
+            if not re.fullmatch(r"[A-Za-z0-9]{2,8}", a.cn):
+                logger.log("--cn 看起来不对：Check Number 一般是 4 位字母数字")
                 return 2
-        single_opts = BatchOptions(
-            cn=a.cn,
-            sn=a.sn,
+            if a.sn and not a.sn.isalnum():
+                logger.log("--sn 只能是大写字母和数字")
+                return 2
+            active_acc = ""
+            if a.sn and not a.no_account_switch:
+                active_acc, ok_acc = switcher.ensure_for_device(
+                    a.sn, max_per_account=a.max_per_account, dry_run=a.dry_run
+                )
+                if not ok_acc:
+                    return 2
+            single_opts = BatchOptions(
+                cn=a.cn,
+                sn=a.sn,
+                model=a.model,
+                model_override=a.model_override,
+                attempts=a.attempts,
+                interval=a.interval,
+                submit_delay=a.submit_delay,
+                dry_run=a.dry_run,
+                no_engine=a.no_engine,
+                force_reload=(not a.no_reload) and (not a.no_engine) and (not a.dry_run) and bool(a.sn),
+                no_reload=a.no_reload,
+                inject_timeout=a.inject_timeout,
+                reload_wait=a.reload_wait,
+                post_reg_wait=a.post_reg_wait,
+                transient_retries=max(MIN_CLAIM_OFFER_RETRIES, a.transient_retries),
+                transient_delay=a.transient_delay,
+                wait_hours=a.wait_hours,
+                max_per_account=a.max_per_account,
+                no_account_switch=a.no_account_switch,
+            )
+            rc, _, _ = service.run_single(
+                cn=a.cn,
+                sn=a.sn,
+                model=a.model,
+                model_override=a.model_override,
+                opts=single_opts,
+                output_path=a.output,
+                eligible_subs=eligible_subs,
+                active_account=active_acc,
+            )
+            rep_devs = load_devices(a.input, logger=logger) if os.path.exists(a.input) else None
+            service.refresh_report(a.report_csv, devices=rep_devs, eligible_subs=eligible_subs)
+            return rc
+
+        if not os.path.exists(a.input):
+            logger.log("找不到设备列表文件：%s（请传入 --cn 或提供 devices.txt）" % a.input)
+            return 2
+
+        all_devices = load_devices(a.input, logger=logger)
+        if not all_devices:
+            logger.log("设备列表为空：%s" % a.input)
+            return 2
+
+        if a.sub != "all":
+            devices = [
+                d for d in all_devices
+                if resolve_model_sub(d.model, eligible_subs, cached_sub=state_store.get(d.sn).get("sub") or "") == a.sub
+            ]
+        else:
+            devices = all_devices
+        if not devices:
+            logger.log("过滤 --sub %s 后没有待处理设备" % a.sub)
+            return 2
+
+        batch_opts = BatchOptions(
             model=a.model,
             model_override=a.model_override,
             attempts=a.attempts,
@@ -256,81 +386,31 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             submit_delay=a.submit_delay,
             dry_run=a.dry_run,
             no_engine=a.no_engine,
-            force_reload=(not a.no_reload) and (not a.no_engine) and (not a.dry_run) and bool(a.sn),
+            force_reload=(not a.no_reload) and (not a.dry_run),
             no_reload=a.no_reload,
             inject_timeout=a.inject_timeout,
             reload_wait=a.reload_wait,
             post_reg_wait=a.post_reg_wait,
             transient_retries=max(MIN_CLAIM_OFFER_RETRIES, a.transient_retries),
             transient_delay=a.transient_delay,
+            device_delay=a.device_delay,
             wait_hours=a.wait_hours,
+            sub_filter=a.sub,
+            only_wait24=a.only_wait24,
+            only_retry=a.only_retry,
+            force_retry=a.force_retry,
             max_per_account=a.max_per_account,
             no_account_switch=a.no_account_switch,
         )
-        rc, _, _ = service.run_single(
-            cn=a.cn,
-            sn=a.sn,
-            model=a.model,
-            model_override=a.model_override,
-            opts=single_opts,
+        return service.run_batch(
+            devices=devices,
+            all_devices=all_devices,
+            opts=batch_opts,
+            input_path=a.input,
             output_path=a.output,
+            report_path=a.report_csv,
             eligible_subs=eligible_subs,
-            active_account=active_acc,
         )
-        rep_devs = load_devices(a.input, logger=logger) if os.path.exists(a.input) else None
-        service.refresh_report(a.report_csv, devices=rep_devs, eligible_subs=eligible_subs)
-        return rc
-
-    if not os.path.exists(a.input):
-        logger.log("找不到设备列表文件：%s（请传入 --cn 或提供 devices.txt）" % a.input)
-        return 2
-
-    all_devices = load_devices(a.input, logger=logger)
-    if not all_devices:
-        logger.log("设备列表为空：%s" % a.input)
-        return 2
-
-    if a.sub != "all":
-        devices = [
-            d for d in all_devices
-            if resolve_model_sub(d.model, eligible_subs, cached_sub=state_store.get(d.sn).get("sub") or "") == a.sub
-        ]
-    else:
-        devices = all_devices
-    if not devices:
-        logger.log("过滤 --sub %s 后没有待处理设备" % a.sub)
-        return 2
-
-    batch_opts = BatchOptions(
-        model=a.model,
-        model_override=a.model_override,
-        attempts=a.attempts,
-        interval=a.interval,
-        submit_delay=a.submit_delay,
-        dry_run=a.dry_run,
-        no_engine=a.no_engine,
-        force_reload=(not a.no_reload) and (not a.dry_run),
-        no_reload=a.no_reload,
-        inject_timeout=a.inject_timeout,
-        reload_wait=a.reload_wait,
-        post_reg_wait=a.post_reg_wait,
-        transient_retries=max(MIN_CLAIM_OFFER_RETRIES, a.transient_retries),
-        transient_delay=a.transient_delay,
-        device_delay=a.device_delay,
-        wait_hours=a.wait_hours,
-        sub_filter=a.sub,
-        only_wait24=a.only_wait24,
-        only_retry=a.only_retry,
-        force_retry=a.force_retry,
-        max_per_account=a.max_per_account,
-        no_account_switch=a.no_account_switch,
-    )
-    return service.run_batch(
-        devices=devices,
-        all_devices=all_devices,
-        opts=batch_opts,
-        input_path=a.input,
-        output_path=a.output,
-        report_path=a.report_csv,
-        eligible_subs=eligible_subs,
-    )
+    finally:
+        if proxy_ctrl is not None:
+            proxy_ctrl.stop()

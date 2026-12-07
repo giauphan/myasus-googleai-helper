@@ -55,6 +55,23 @@ class StatusReportRow:
 
 
 @dataclass
+class ProxyConfig:
+    enabled: bool = False
+    use_proxy_guard: bool = True
+    proxy_guard_url: str = "https://gateway.genrostore.com/custom/proxy-guard"
+    country: str = ""
+    strategy: str = "dynamic_clean"
+    tag: str = ""
+    session_id: str = ""
+    dynamic_clean: bool = False
+    mode: str = "upstream"
+    fallback_proxy: str = ""
+    fallback_file: str = ""
+    rotate_per_device: bool = False
+    apply_system_proxy: bool = True
+
+
+@dataclass
 class OtpConfig:
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
@@ -66,6 +83,7 @@ class OtpConfig:
     max_devices_per_account: int = DEFAULT_MAX_DEVICES
     otp_timeout_sec: float = 120.0
     otp_poll_interval_sec: float = 3.0
+    proxy: ProxyConfig = field(default_factory=ProxyConfig)
 
 
 @dataclass
