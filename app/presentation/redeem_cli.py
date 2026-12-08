@@ -216,7 +216,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     # Proxy Guard & fallback proxy options
     ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard (/proxies/next + /proxies/report)")
     ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
-    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard (vd: VN, US, JP)")
+    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard, hoac nhieu ma cach nhau dau phay de round-robin (vd: VN,US,JP,UK)")
     ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy (mac dinh lay tu accounts_config.json hoac dynamic_clean)")
     ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip, mobile)")
     ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")

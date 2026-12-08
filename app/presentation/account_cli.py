@@ -404,7 +404,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--dry-run", action="store_true", help="Chi xem truoc danh sach SN se xoa, khong goi DeleteMyRegProduct")
     ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard")
     ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
-    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard (vd: VN, US, JP)")
+    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard, hoac nhieu ma cach nhau dau phay de round-robin (vd: VN,US,JP,UK)")
     ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy")
     ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip)")
     ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")

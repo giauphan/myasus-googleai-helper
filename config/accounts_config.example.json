@@ -13,7 +13,7 @@
     "enabled": false,
     "use_proxy_guard": true,
     "proxy_guard_url": "https://domain.example/custom/proxy-guard",
-    "country": "VN",
+    "country": "VN,US,JP,UK",
     "strategy": "dynamic_clean",
     "tag": "",
     "session_id": "",

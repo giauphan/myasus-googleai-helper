@@ -95,6 +95,18 @@ class ProxyLease:
         return f"{proto}://{self.host}:{self.port}"
 
 
+def parse_country_list(country: str) -> List[str]:
+    """Parse comma/semicolon-separated country codes into an ordered unique uppercase list."""
+    out: List[str] = []
+    seen = set()
+    for part in str(country or "").replace(";", ",").split(","):
+        code = part.strip().upper()
+        if code and code not in seen:
+            seen.add(code)
+            out.append(code)
+    return out
+
+
 def parse_proxy_url(raw: str, *, source: str = "direct_url") -> Optional[ProxyLease]:
     """Parse http(s)://user:pass@host:port, socks5(h)://..., host:port:user:pass, or host:port."""
     s = (raw or "").strip()
@@ -323,8 +335,9 @@ class ProxyGuardClient:
     ) -> Tuple[Optional[ProxyLease], str]:
         """Call POST /proxies/next and return (ProxyLease | None, detail)."""
         body: Dict[str, Any] = {}
-        if country:
-            body["country"] = country.strip().upper()
+        country_codes = parse_country_list(country)
+        if country_codes:
+            body["country"] = country_codes[0]
         if strategy:
             body["strategy"] = strategy.strip()
         if session_id:
@@ -923,7 +936,9 @@ class ProxySessionController:
     ):
         self.use_proxy_guard = bool(use_proxy_guard)
         self.proxy_guard_url = sanitize_proxy_guard_url(proxy_guard_url or DEFAULT_PROXY_GUARD_URL)
-        self.country = (country or "").strip().upper()
+        self.countries: List[str] = parse_country_list(country)
+        self.country = ",".join(self.countries)
+        self._country_idx = 0
         self.strategy = (strategy or "").strip()
         self.tag = (tag or "").strip()
         self.session_id = (session_id or "").strip()
@@ -966,17 +981,31 @@ class ProxySessionController:
 
     def _pick_lease(self, session_override: str = "") -> Tuple[Optional[ProxyLease], str]:
         if self._client is not None:
-            lease, detail = self._client.lease_next(
-                country=self.country,
-                strategy=self.strategy,
-                session_id=session_override or self.session_id,
-                tag=self.tag,
-                dynamic_clean=self.dynamic_clean,
-                mode=self.mode,
-            )
-            if lease is not None:
-                return lease, "proxy_guard"
-            self._log("[PROXY] Proxy Guard lease failed (%s) -> checking local fallback..." % detail)
+            targets = self.countries if self.countries else [""]
+            n = len(targets)
+            start_idx = self._country_idx % n
+            self._country_idx += 1
+            last_detail = ""
+            for offset in range(n):
+                idx = (start_idx + offset) % n
+                target_country = targets[idx]
+                if offset > 0:
+                    self._country_idx = idx + 1
+                    self._log("[PROXY] Trying next round-robin country: %s" % (target_country or "any"))
+                lease, detail = self._client.lease_next(
+                    country=target_country,
+                    strategy=self.strategy,
+                    session_id=session_override or self.session_id,
+                    tag=self.tag,
+                    dynamic_clean=self.dynamic_clean,
+                    mode=self.mode,
+                )
+                if lease is not None:
+                    return lease, "proxy_guard"
+                last_detail = detail
+                if detail.startswith("HTTP 0:"):
+                    break
+            self._log("[PROXY] Proxy Guard lease failed (%s) -> checking local fallback..." % last_detail)
 
         if self._fallbacks:
             lease = self._fallbacks[self._fb_idx % len(self._fallbacks)]
