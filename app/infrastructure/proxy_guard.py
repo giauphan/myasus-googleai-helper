@@ -812,6 +812,56 @@ class LocalAuthProxyRelay:
                         pass
 
 
+def cleanup_stale_local_wininet_proxy() -> Optional[str]:
+    """If WinINET ProxyEnable=1 points to a dead 127.0.0.1:<port> relay, disable it and return the stale server."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except Exception:
+        return None
+    reg_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                enabled = int(winreg.QueryValueEx(key, "ProxyEnable")[0])
+            except FileNotFoundError:
+                enabled = 0
+            if enabled != 1:
+                return None
+            try:
+                server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "").strip()
+            except FileNotFoundError:
+                server = ""
+            low = server.lower()
+            if not (low.startswith("127.0.0.1:") or low.startswith("localhost:")):
+                return None
+            try:
+                port = int(server.split(":", 1)[1].split(";", 1)[0].strip())
+            except Exception:
+                port = 0
+            if port > 0:
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                        return None  # Live local relay is still running
+                except OSError:
+                    pass
+            winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+            try:
+                winreg.DeleteValue(key, "ProxyServer")
+            except FileNotFoundError:
+                pass
+        try:
+            wininet = ctypes.windll.wininet
+            wininet.InternetSetOptionW(0, 39, 0, 0)
+            wininet.InternetSetOptionW(0, 37, 0, 0)
+        except Exception:
+            pass
+        return server or "127.0.0.1"
+    except Exception:
+        return None
+
+
 class WindowsSystemProxyManager:
     """Applies and restores HKCU WinINET system proxy so MyASUS & WebView2 use the local relay."""
 
@@ -845,6 +895,7 @@ class WindowsSystemProxyManager:
         except Exception:
             return False
 
+        cleanup_stale_local_wininet_proxy()
         overrides = ["<local>", "127.0.0.1", "localhost", "*.local"]
         if bypass_hosts:
             for h in bypass_hosts:

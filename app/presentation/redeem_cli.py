@@ -19,6 +19,7 @@ from app.infrastructure.proxy_guard import (
     DEFAULT_PROXY_GUARD_URL,
     ProxySessionController,
     VALID_STRATEGIES,
+    cleanup_stale_local_wininet_proxy,
 )
 from app.infrastructure.redis_sync import RedisCoordinator
 from app.infrastructure.storage import (
@@ -239,6 +240,9 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     a = ap.parse_args(argv)
 
     logger = FileLogger(log_path)
+    stale_proxy = cleanup_stale_local_wininet_proxy()
+    if stale_proxy:
+        logger.log(f"[PROXY] Cleaned stale dead WinINET proxy ({stale_proxy}) -> direct")
     if a.ps1_only:
         out = os.path.join(base_dir, "redeem_loop_generated.ps1")
         with open(out, "w", encoding="utf-8-sig") as f:

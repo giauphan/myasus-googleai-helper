@@ -17,6 +17,7 @@ from app.infrastructure.proxy_guard import (
     DEFAULT_PROXY_GUARD_URL,
     ProxySessionController,
     VALID_STRATEGIES,
+    cleanup_stale_local_wininet_proxy,
 )
 from app.infrastructure.storage import (
     JsonAccountStore,
@@ -381,6 +382,9 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     root_dir = infer_project_root(default_accounts_file)
     load_dotenv(os.path.join(root_dir, "config", ".env"))
     load_dotenv(os.path.join(root_dir, ".env"))
+    stale_proxy = cleanup_stale_local_wininet_proxy()
+    if stale_proxy:
+        print(f"[PROXY] Cleaned stale dead WinINET proxy ({stale_proxy}) -> direct")
     ap = argparse.ArgumentParser(description="Quan ly tai khoan ASUS (max 2 may/acc) & doc OTP Gmail IMAP")
     ap.add_argument("--config", default=default_config_file, help="File cau hinh Gmail IMAP (accounts_config.json)")
     ap.add_argument("--accounts", default=default_accounts_file, help="File danh sach tai khoan ASUS (accounts.json)")
