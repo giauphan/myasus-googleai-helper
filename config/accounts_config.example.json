@@ -23,5 +23,13 @@
     "fallback_file": "",
     "rotate_per_device": false,
     "apply_system_proxy": true
+  },
+  "redis": {
+    "enabled": false,
+    "url": "rediss://default:YOUR_UPSTASH_PASSWORD@select-iguana-154447.upstash.io:6379",
+    "tls": true,
+    "prefix": "myasus",
+    "lock_ttl_sec": 300,
+    "worker_id": ""
   }
 }

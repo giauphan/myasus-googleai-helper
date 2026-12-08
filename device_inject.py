@@ -823,6 +823,187 @@ def run_for_pid(pid, args, models, deadline, loop, should_stop=None, warn_on_ope
         mp.close()
 
 
+def _validate_cached_fields(mp, fields, mt):
+    """Check whether previously discovered UserCenterPluginModel field pointers are still live."""
+    if not mp or not mp.h or not fields or not mt:
+        return []
+    alive = []
+    for f in fields:
+        sn_ptr = mp.q(f)
+        cn_ptr = mp.q(f + 8)
+        m_ptr = mp.q(f + 16)
+        if not sn_ptr or not cn_ptr or not m_ptr:
+            continue
+        if mp.str_at(cn_ptr, mt) != "":
+            continue
+        if mp.str_at(sn_ptr, mt) is None or mp.str_at(m_ptr, mt) is None:
+            continue
+        alive.append(f)
+    return alive
+
+
+def _apply_patch_on_fields(mp, fields, mt, sn, model_override=""):
+    sn_objs, _ = mp.find_string_objects(sn)
+    if sn_objs:
+        sn_obj = sn_objs[0]
+        log.info("堆里已有目标 SN 对象 %#x，直接复用" % sn_obj)
+    else:
+        sn_obj = mp.create_remote_string(sn, mt)
+        log.info("已构造目标 SN 对象 %#x (%r)" % (sn_obj, sn))
+
+    model_obj = None
+    if model_override:
+        model_obj = mp.create_remote_string(model_override, mt)
+        log.info("已构造机型对象 %#x (%r)" % (model_obj, model_override))
+
+    ok_any = False
+    for f in fields:
+        ok = mp.write(f, struct.pack("<Q", sn_obj))
+        if model_obj:
+            mp.write(f + 16, struct.pack("<Q", model_obj))
+        rb_sn = mp.str_at(mp.q(f) or 0, mt)
+        rb_model = mp.str_at(mp.q(f + 16) or 0, mt)
+        log.info("写入 SN 字段 %#x ok=%s 读回=%r 机型读回=%r" % (f, ok, rb_sn, rb_model))
+        if ok and rb_sn == sn:
+            ok_any = True
+    return ok_any
+
+
+def do_daemon(args):
+    """Persistent stdin/stdout JSON-line daemon that caches MemProc + UserCenterPluginModel pointers."""
+    cached_mp = None
+    cached_pid = 0
+    cached_mt = None
+    cached_fields = []
+    bad_pids = set()
+    launched_once = False
+
+    def _drop_cache():
+        nonlocal cached_mp, cached_pid, cached_mt, cached_fields
+        if cached_mp is not None:
+            try:
+                cached_mp.close()
+            except Exception:
+                pass
+        cached_mp = None
+        cached_pid = 0
+        cached_mt = None
+        cached_fields = []
+
+    def _emit(obj):
+        sys.stdout.write("DAEMON_RESP:" + json.dumps(obj, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+
+    try:
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                break
+            line = raw.strip()
+            if not line:
+                continue
+            try:
+                req = json.loads(line)
+            except Exception as exc:
+                _emit({"ok": False, "error": f"invalid json: {exc}"})
+                continue
+
+            if req.get("cmd") == "quit":
+                _emit({"ok": True})
+                break
+
+            sn = (req.get("sn") or "").strip().upper()
+            model = (req.get("model") or "").strip()
+            model_override = (req.get("model_override") or "").strip()
+            discover = req.get("discover_models") or []
+            if isinstance(discover, str):
+                discover = [x.strip() for x in discover.split(",") if x.strip()]
+            want_launch = bool(req.get("launch", True))
+
+            if not sn or not sn.isalnum():
+                _emit({"ok": False, "error": f"invalid sn: {sn!r}"})
+                continue
+
+            # Fast path: reuse live handle + cached UserCenterPluginModel fields (no full-memory scan)
+            if cached_mp is not None and cached_fields and cached_mt:
+                alive = _validate_cached_fields(cached_mp, cached_fields, cached_mt)
+                if alive:
+                    try:
+                        if _apply_patch_on_fields(cached_mp, alive, cached_mt, sn, model_override):
+                            cached_fields = alive
+                            _emit({"ok": True, "pid": cached_pid, "cached": True})
+                            continue
+                    except Exception as exc:
+                        log.warning("缓存指针写入异常，重新扫描：%s" % exc)
+                _drop_cache()
+
+            # Cold attach / re-discover path
+            models = []
+            for m in ([model_override, model, detect_model()] + list(discover)):
+                m = (m or "").strip()
+                if m and m not in models:
+                    models.append(m)
+
+            pids = [args.pid] if args.pid else find_pids(args.exe)
+            usable = [p for p in pids if p not in bad_pids]
+            if not usable and want_launch and not launched_once and (not pids or _is_admin()):
+                log.info("未找到可访问的 %s 交互进程（现有 PID=%r），尝试启动 MyASUS..." % (args.exe, pids))
+                subprocess.Popen(["explorer.exe", APP_ID])
+                launched_once = True
+                wait_end = time.time() + 18.0
+                while time.time() < wait_end:
+                    time.sleep(1.5)
+                    new_pids = [p for p in find_pids(args.exe) if p not in bad_pids]
+                    if new_pids:
+                        usable = new_pids
+                        time.sleep(2.5)
+                        break
+
+            if not usable:
+                err_msg = (
+                    f"{args.exe} 不在运行" if not pids else (
+                        "非管理员权限" if not _is_admin() else f"所有 PID={pids!r} 均无法打开"
+                    )
+                )
+                log.error(err_msg)
+                _emit({"ok": False, "error": err_msg})
+                continue
+
+            patched_ok = False
+            last_err = "no usable fields"
+            for pid in usable:
+                try:
+                    mp = MemProc(pid)
+                except Exception as e:
+                    bad_pids.add(pid)
+                    last_err = str(e)
+                    log.warning("PID %d: %s" % (pid, e))
+                    continue
+                fields, mt = wait_fields(mp, models, deadline=None, tries=8)
+                if not fields:
+                    mp.close()
+                    last_err = f"PID {pid} 未找到 UserCenterPluginModel"
+                    log.warning(last_err)
+                    continue
+                if _apply_patch_on_fields(mp, fields, mt, sn, model_override):
+                    cached_mp = mp
+                    cached_pid = pid
+                    cached_mt = mt
+                    cached_fields = fields
+                    patched_ok = True
+                    break
+                mp.close()
+                last_err = f"PID {pid} 写入读回校验失败"
+
+            if patched_ok:
+                _emit({"ok": True, "pid": cached_pid, "cached": False})
+            else:
+                _emit({"ok": False, "error": last_err})
+    finally:
+        _drop_cache()
+    return 0
+
+
 def collect_models(args):
     out = []
     if args.model_override:
@@ -852,7 +1033,7 @@ def main():
 
     ap = argparse.ArgumentParser(description="MyASUS 设备身份注入引擎 v2")
     ap.add_argument("cmd", nargs="?", default="probe",
-                    choices=["probe", "patch", "watch", "models"])
+                    choices=["probe", "patch", "watch", "models", "daemon"])
     ap.add_argument("--sn", default="", help="目标 SN")
     ap.add_argument("--model", default="", help="用于定位的机型（默认 WMI 自动检测）")
     ap.add_argument("--model-override", default="", help="同时改 CurrentDeviceModel")
@@ -877,6 +1058,8 @@ def main():
         log.error("SN 只能是大写字母和数字")
         return 2
 
+    if args.cmd == "daemon":
+        return do_daemon(args)
     if args.cmd == "probe":
         return do_probe(args)
     if args.cmd == "models":

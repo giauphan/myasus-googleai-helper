@@ -20,6 +20,7 @@ from app.infrastructure.proxy_guard import (
     ProxySessionController,
     VALID_STRATEGIES,
 )
+from app.infrastructure.redis_sync import RedisCoordinator
 from app.infrastructure.storage import (
     CsvAndXlsxOfferStore,
     CsvStatusReportStore,
@@ -27,9 +28,11 @@ from app.infrastructure.storage import (
     JsonAccountStore,
     JsonDeviceStateStore,
     load_devices,
+    load_dotenv,
     load_eligible_subs,
     load_otp_config,
     read_saved_activation_link,
+    resolve_config_path,
 )
 from app.presentation.account_cli import format_account_summary
 
@@ -81,6 +84,7 @@ def build_redeem_service(
     max_per_account: int,
     logger: FileLogger,
     proxy_controller: ProxySessionController = None,
+    coordinator: RedisCoordinator = None,
 ):
     state_store = JsonDeviceStateStore(state_file)
     account_store = JsonAccountStore(accounts_file, default_max_devices=max(1, max_per_account))
@@ -99,18 +103,19 @@ def build_redeem_service(
     offer_output = CsvAndXlsxOfferStore(logger=logger)
     report_output = CsvStatusReportStore()
 
-    otp_cfg = load_otp_config(gmail_config) if os.path.exists(gmail_config) else None
+    otp_cfg = load_otp_config(gmail_config)
+    has_otp_cfg = bool(otp_cfg.gmail_user and otp_cfg.gmail_app_password)
     login_otp_client = None
-    if otp_cfg is not None:
+    if has_otp_cfg:
         try:
             login_otp_client = GmailImapOtpProvider.from_config(otp_cfg)
         except Exception:
             login_otp_client = None
 
     def _create_account_cb():
-        if not os.path.exists(gmail_config):
-            return 1
         cfg = load_otp_config(gmail_config)
+        if not cfg.gmail_user or not cfg.gmail_app_password:
+            return 1
         otp_client = GmailImapOtpProvider.from_config(cfg)
         return create_account_interactive(
             cfg=cfg,
@@ -130,12 +135,12 @@ def build_redeem_service(
         clipboard=clipboard,
         logger=logger,
         prompter=prompter,
-        create_account_cb=_create_account_cb if os.path.exists(gmail_config) else None,
+        create_account_cb=_create_account_cb if has_otp_cfg else None,
         otp_client=login_otp_client,
-        otp_timeout_sec=(otp_cfg.otp_timeout_sec if otp_cfg else 120.0),
-        otp_poll_interval_sec=(otp_cfg.otp_poll_interval_sec if otp_cfg else 3.0),
-        default_password=(otp_cfg.default_account_password if otp_cfg else ""),
-        managed_domain=(otp_cfg.email_domain if otp_cfg else ""),
+        otp_timeout_sec=otp_cfg.otp_timeout_sec,
+        otp_poll_interval_sec=otp_cfg.otp_poll_interval_sec,
+        default_password=otp_cfg.default_account_password,
+        managed_domain=otp_cfg.email_domain,
         on_account_rotate=(
             (lambda reason: proxy_controller.rotate(reason=reason))
             if proxy_controller is not None
@@ -154,6 +159,7 @@ def build_redeem_service(
         saved_link_reader=lambda sn: read_saved_activation_link(base_dir, sn),
         sleep_fn=time.sleep,
         proxy_controller=proxy_controller,
+        coordinator=coordinator,
     )
     return service, state_store, account_store, ui, switcher
 
@@ -163,13 +169,14 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    load_dotenv(resolve_config_path(base_dir, ".env"))
 
     default_devices = os.path.join(base_dir, "devices.txt")
     default_output = os.path.join(base_dir, "asus-gemini", "asus subscriptuon gemini.csv")
     default_report = os.path.join(base_dir, "asus-gemini", "device_status_report.csv")
     default_state = os.path.join(base_dir, "device_state.json")
-    default_accounts = os.path.join(base_dir, "accounts.json")
-    default_gmail = os.path.join(base_dir, "accounts_config.json")
+    default_accounts = resolve_config_path(base_dir, "accounts.json")
+    default_gmail = resolve_config_path(base_dir, "accounts_config.json")
     log_path = os.path.join(base_dir, "logs", "redeem_worker.log")
 
     ap = argparse.ArgumentParser(description="MyASUS 兑换 worker（UIA 自动化）")
@@ -202,6 +209,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--reload-wait", type=int, default=12, help="切换机型后刷新优惠券页的最长等待秒数")
     ap.add_argument("--no-reload", action="store_true", help="跳过切换设备后的强制刷新优惠券页")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--shard", default="", help="Chia phan doan chay nhieu may/VM theo dang K/N (vd: 1/3, 2/3, 3/3)")
     ap.add_argument("--no-engine", action="store_true", help="不自动起注入守护")
     ap.add_argument("--ps1-only", action="store_true", help="只生成 ps1 到当前目录")
     # Proxy Guard & fallback proxy options
@@ -219,6 +227,12 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--no-system-proxy", action="store_true", help="Khong cai WinINET system proxy (chi chay local relay)")
     ap.add_argument("--no-proxy", action="store_true", help="Tat proxy ngay ca khi proxy.enabled=true trong accounts_config.json")
     ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP qua local relay roi thoat")
+    # Online Redis (Upstash TLS) coordination options
+    ap.add_argument("--redis-url", default="", help="Upstash/Redis URL (hoac dat MYASUS_REDIS_URL / redis.url trong accounts_config.json)")
+    ap.add_argument("--redis-prefix", default="", help="Key prefix trong Redis (mac dinh: myasus)")
+    ap.add_argument("--worker-id", default="", help="Ten worker ID khi chay nhieu may/VM (mac dinh: hostname-pid)")
+    ap.add_argument("--no-redis", action="store_true", help="Tat dong bo Redis ngay ca khi redis.enabled=true trong accounts_config.json")
+    ap.add_argument("--check-redis", action="store_true", help="Kiem tra ket noi Redis TLS (PING + state hash) roi thoat")
     a = ap.parse_args(argv)
 
     logger = FileLogger(log_path)
@@ -229,7 +243,9 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         logger.log("已生成 %s" % out)
         return 0
 
-    cfg_proxy = load_otp_config(a.gmail_config).proxy if os.path.exists(a.gmail_config) else None
+    otp_cfg_all = load_otp_config(a.gmail_config)
+    cfg_proxy = otp_cfg_all.proxy
+    cfg_redis = otp_cfg_all.redis
     cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_tag or a.proxy_dynamic_clean)
     cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
     proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
@@ -272,6 +288,36 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         finally:
             proxy_ctrl.stop()
 
+    env_redis_url = (os.environ.get("MYASUS_REDIS_URL") or os.environ.get("REDIS_URL") or "").strip()
+    eff_redis_url = (a.redis_url or env_redis_url or (cfg_redis.url if cfg_redis else "")).strip()
+    redis_enabled = (not a.no_redis) and bool(eff_redis_url) and bool(
+        a.redis_url or env_redis_url or a.check_redis or (cfg_redis and cfg_redis.enabled)
+    )
+    redis_coord = None
+    if redis_enabled:
+        redis_coord = RedisCoordinator(
+            url=eff_redis_url,
+            tls=(cfg_redis.tls if cfg_redis else None),
+            prefix=(a.redis_prefix or (cfg_redis.prefix if cfg_redis else "myasus")),
+            lock_ttl_sec=(cfg_redis.lock_ttl_sec if cfg_redis else 300),
+            worker_id=(a.worker_id or (cfg_redis.worker_id if cfg_redis else "")),
+            logger=logger,
+        )
+
+    if a.check_redis:
+        if redis_coord is None:
+            logger.log("[REDIS CHECK] Missing Redis URL (--redis-url, MYASUS_REDIS_URL, or accounts_config.json redis.url)")
+            return 2
+        try:
+            ok_r = redis_coord.connect()
+            if not ok_r:
+                return 1
+            remote_cnt = len(redis_coord._client.hgetall_dict(redis_coord.state_hash_key))
+            logger.log("[REDIS CHECK] OK -> state_hash=%s entries=%d" % (redis_coord.state_hash_key, remote_cnt))
+            return 0
+        finally:
+            redis_coord.close()
+
     service, state_store, account_store, ui, switcher = build_redeem_service(
         base_dir=base_dir,
         state_file=a.state_file,
@@ -280,9 +326,10 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         max_per_account=a.max_per_account,
         logger=logger,
         proxy_controller=proxy_ctrl,
+        coordinator=redis_coord,
     )
     eligible_subs = load_eligible_subs(
-        os.path.join(base_dir, "eligible_models.json"),
+        resolve_config_path(base_dir, "eligible_models.json"),
         fallback_path=os.path.join(os.path.dirname(base_dir), "eligible_models.json"),
     )
 
@@ -307,6 +354,9 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         if proxy_ctrl.start():
             ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
             logger.log("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
+
+    if redis_coord is not None and not a.dry_run:
+        redis_coord.connect()
 
     try:
         if a.cn:
@@ -378,6 +428,21 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             logger.log("过滤 --sub %s 后没有待处理设备" % a.sub)
             return 2
 
+        if a.shard:
+            m_shard = re.fullmatch(r"\s*(\d+)\s*/\s*(\d+)\s*", a.shard)
+            if not m_shard:
+                logger.log("--shard phai co dang K/N (vd: 1/3)")
+                return 2
+            shard_idx = int(m_shard.group(1))
+            shard_total = int(m_shard.group(2))
+            if shard_total < 1 or shard_idx < 1 or shard_idx > shard_total:
+                logger.log("--shard khong hop le (%d/%d): can 1 <= K <= N" % (shard_idx, shard_total))
+                return 2
+            devices = [d for i, d in enumerate(devices) if (i % shard_total) == (shard_idx - 1)]
+            logger.log("Ap dung --shard %d/%d -> con %d thiet bi." % (shard_idx, shard_total, len(devices)))
+            if not devices:
+                return 0
+
         batch_opts = BatchOptions(
             model=a.model,
             model_override=a.model_override,
@@ -412,5 +477,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             eligible_subs=eligible_subs,
         )
     finally:
+        if redis_coord is not None:
+            redis_coord.close()
         if proxy_ctrl is not None:
             proxy_ctrl.stop()

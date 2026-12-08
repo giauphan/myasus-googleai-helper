@@ -21,8 +21,11 @@ from app.infrastructure.proxy_guard import (
 from app.infrastructure.storage import (
     JsonAccountStore,
     JsonDeviceStateStore,
+    infer_project_root,
+    load_dotenv,
     load_eligible_subs,
     load_otp_config,
+    resolve_config_path,
 )
 from app.infrastructure.webview2_cdp import WebView2CdpClient
 
@@ -108,7 +111,7 @@ def run_parallel_doctor(base_dir: str, config_path: str, accounts_path: str, max
 
     def _chk_models():
         subs = load_eligible_subs(
-            os.path.join(base_dir, "eligible_models.json"),
+            resolve_config_path(base_dir, "eligible_models.json"),
             fallback_path=os.path.join(os.path.dirname(base_dir), "eligible_models.json"),
         )
         pro_n = sum(1 for v in subs.values() if v == "pro")
@@ -375,6 +378,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
+    root_dir = infer_project_root(default_accounts_file)
+    load_dotenv(resolve_config_path(root_dir, ".env"))
     ap = argparse.ArgumentParser(description="Quan ly tai khoan ASUS (max 2 may/acc) & doc OTP Gmail IMAP")
     ap.add_argument("--config", default=default_config_file, help="File cau hinh Gmail IMAP (accounts_config.json)")
     ap.add_argument("--accounts", default=default_accounts_file, help="File danh sach tai khoan ASUS (accounts.json)")
@@ -411,13 +416,13 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP roi thoat")
     a = ap.parse_args(argv)
 
-    cfg_proxy = load_otp_config(a.config).proxy if os.path.exists(a.config) else None
+    cfg_proxy = load_otp_config(a.config).proxy
     cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_tag or a.proxy_dynamic_clean)
     cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
     proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
     proxy_ctrl = None
     if proxy_enabled:
-        base_cfg_dir = os.path.dirname(os.path.abspath(a.config)) or os.getcwd()
+        base_cfg_dir = infer_project_root(a.config)
         eff_use_pg = cli_pg or (bool(cfg_proxy.use_proxy_guard) if cfg_proxy else False) or (a.check_proxy and not a.proxy and not a.proxy_file)
         eff_fb_proxy = a.proxy or (cfg_proxy.fallback_proxy if cfg_proxy else "")
         eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
@@ -449,7 +454,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         finally:
             proxy_ctrl.stop()
 
-    base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
+    base_dir = infer_project_root(a.accounts)
     if a.doctor:
         return run_parallel_doctor(base_dir, a.config, a.accounts, a.max_devices)
 
@@ -514,7 +519,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         return 0
 
     if a.create_account:
-        base_dir = os.path.dirname(os.path.abspath(a.accounts)) or os.getcwd()
+        base_dir = infer_project_root(a.accounts)
         ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
         total = max(1, int(a.count or 1))
         prompter = ConsolePrompter()

@@ -72,6 +72,16 @@ class ProxyConfig:
 
 
 @dataclass
+class RedisConfig:
+    enabled: bool = False
+    url: str = ""
+    tls: bool = True
+    prefix: str = "myasus"
+    lock_ttl_sec: int = 300
+    worker_id: str = ""
+
+
+@dataclass
 class OtpConfig:
     imap_host: str = "imap.gmail.com"
     imap_port: int = 993
@@ -84,6 +94,7 @@ class OtpConfig:
     otp_timeout_sec: float = 120.0
     otp_poll_interval_sec: float = 3.0
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
+    redis: RedisConfig = field(default_factory=RedisConfig)
 
 
 @dataclass

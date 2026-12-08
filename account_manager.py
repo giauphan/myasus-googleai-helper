@@ -18,12 +18,12 @@ from app.domain.policies import (
 )
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
-from app.infrastructure.storage import JsonAccountStore, load_otp_config
+from app.infrastructure.storage import JsonAccountStore, load_otp_config, resolve_config_path
 from app.presentation.account_cli import format_account_summary, run_account_cli
 
 HERE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
-DEFAULT_CONFIG_FILE = os.path.join(HERE, "accounts_config.json")
-DEFAULT_ACCOUNTS_FILE = os.path.join(HERE, "accounts.json")
+DEFAULT_CONFIG_FILE = resolve_config_path(HERE, "accounts_config.json")
+DEFAULT_ACCOUNTS_FILE = resolve_config_path(HERE, "accounts.json")
 
 
 def copy_to_clipboard(text):

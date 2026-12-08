@@ -1,5 +1,6 @@
 # 本机密钥与个人数据，永不入库
 kv_extract.json
+config/kv_extract.json
 daemon_config.json
 config.json
 member_token*
@@ -15,6 +16,9 @@ REDEEM_RESULT.txt
 __pycache__/
 *.pyc
 .env
+config/.env
+settings.yml
+config/settings.yml
 build/
 dist/
 *.spec
@@ -27,6 +31,9 @@ asus-gemini/
 *.csv
 .venv/
 accounts_config.json
+config/accounts_config.json
 accounts_config*copy*.json
+config/accounts_config*copy*.json
 accounts.json
+config/accounts.json
 *.html

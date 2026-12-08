@@ -58,7 +58,8 @@ CONTENT_JWT = ("https://dlcdnets.asus.com/pub/ASUS/APService/Notebook/Redemption
                "MyASUS/{event}/Content.jwt")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KV_FILE = os.path.join(HERE, "kv_extract.json")
+_KV_CFG = os.path.join(HERE, "config", "kv_extract.json")
+KV_FILE = _KV_CFG if os.path.exists(_KV_CFG) else os.path.join(HERE, "kv_extract.json")
 
 EVENT_PRO = "Gemini_AI_Pro"
 EVENT_PLUS = "Google_AI_Plus"

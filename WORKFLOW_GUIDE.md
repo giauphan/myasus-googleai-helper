@@ -1,0 +1,143 @@
+# MyASUS Google AI Helper — Fast Workflow, Proxy Guard & Account Guide
+
+> Covers the modular CLI workflow in `myasus-googleai-helper/` (`redeem_worker.py`, `account_manager.py`, `device_inject.py`), Proxy Guard v1.42.0 integration, and multi-VM sharding.
+
+---
+
+## 1. Prerequisites (Windows 11 x64)
+
+1. **Administrator PowerShell**: `device_inject.py` opens `AsusMyASUS.exe` with `PROCESS_VM_READ | PROCESS_VM_WRITE` — run PowerShell **as Administrator**.
+2. **MyASUS App**: Installed from Microsoft Store, region set to HK/International, language Traditional Chinese (HK), signed in at least once to **Member Center -> Member Exclusive Coupons**.
+3. **WebView2 CDP (Recommended for Background Login/OTP/Ticket)**:
+   ```powershell
+   reg add "HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v "*" /t REG_SZ /d "--remote-debugging-port=9222 --remote-allow-origins=*" /f
+   ```
+   Restart MyASUS once after adding the registry policy.
+4. **System Health Check (5 parallel probes)**:
+   ```powershell
+   python .\account_manager.py --doctor
+   ```
+
+---
+
+## 2. Configuration (`accounts_config.json`)
+
+Copy `accounts_config.example.json` to `accounts_config.json` and fill in your Gmail IMAP App Password, custom domain, default account password, and optional `proxy` settings:
+
+```json
+{
+  "imap_host": "imap.gmail.com",
+  "imap_port": 993,
+  "gmail_user": "your_main_gmail@gmail.com",
+  "gmail_app_password": "xxxx xxxx xxxx xxxx",
+  "email_domain": "genrostore.com",
+  "email_prefix": "asus",
+  "default_account_password": "Myasus!2026",
+  "max_devices_per_account": 2,
+  "otp_timeout_sec": 120,
+  "otp_poll_interval_sec": 3.0,
+  "proxy": {
+    "enabled": false,
+    "use_proxy_guard": true,
+    "proxy_guard_url": "https://gateway.genrostore.com/custom/proxy-guard",
+    "country": "VN",
+    "strategy": "dynamic_clean",
+    "tag": "",
+    "session_id": "",
+    "dynamic_clean": false,
+    "mode": "upstream",
+    "fallback_proxy": "",
+    "fallback_file": "",
+    "rotate_per_device": false,
+    "apply_system_proxy": true
+  }
+}
+```
+
+- Set `"enabled": true` to enable proxy routing automatically for both `redeem_worker.py` and `account_manager.py`.
+- Any CLI flag (`--proxy-country`, `--proxy-strategy`, `--proxy`, `--proxy-file`) overrides `accounts_config.json`; pass `--no-proxy` to disable proxy for a single run.
+- When active, a stdlib `127.0.0.1` HTTP/CONNECT + SOCKS5 relay starts locally, handles upstream authentication without Windows credential popups, sets HKCU WinINET `ProxyServer` (bypassing `127.0.0.1` CDP `9222` and `gateway.genrostore.com`), and restores original Windows proxy settings on exit (`finally` + `atexit`).
+
+---
+
+## 3. Proxy Guard Commands
+
+```powershell
+# Verify Proxy Guard lease & live exit IP through local relay
+python .\redeem_worker.py --proxy-guard --proxy-country VN --proxy-strategy dynamic_clean --check-proxy
+
+# Run with direct/fallback proxy or proxy list file (proxies.txt)
+python .\redeem_worker.py --proxy "http://user:pass@host:port" --check-proxy
+python .\redeem_worker.py --proxy-guard --proxy-file .\proxies.txt --proxy-country VN
+```
+
+Supported Proxy Guard strategies: `dynamic_clean` (default), `lowest_failures`, `round_robin`, `sticky_session`, `random`.
+Health telemetry (`success`, `407`, `429`/`403`) is reported automatically back to `POST /proxies/report`.
+
+---
+
+## 4. Account Pool & Product Management (`account_manager.py`)
+
+```powershell
+# View account pool & registered device counts (2 max/account)
+python .\account_manager.py --list
+
+# Pre-create 10 ASUS accounts via CDP/UIA + Gmail IMAP OTP (auto-saves without [Y/n] prompt)
+python .\account_manager.py --create-account --count 10 --proxy-guard --proxy-country VN
+
+# Add an existing ASUS account manually
+python .\account_manager.py --add user@example.com --password "YourPassword"
+
+# List registered products on an account (auto-switches MyASUS & extracts aticket via CDP)
+python .\account_manager.py --account user@example.com --list-products
+
+# Preview & delete all registered products except a specific redeemed SN
+python .\account_manager.py --account user@example.com --delete-all-products --keep-sn W1N0CV13Z92305E --dry-run
+python .\account_manager.py --account user@example.com --delete-all-products --keep-sn W1N0CV13Z92305E
+```
+
+- Deleting non-redeemed SNs resets them to `new` in `device_state.json`.
+- Deleting already-`redeemed` SNs keeps `status: "redeemed"` and the offer link cached while clearing the old account binding so `redeem_worker.py` never re-registers them on another account.
+
+---
+
+## 5. Fast Batch Redeem (`redeem_worker.py`)
+
+### Recommended Single-PC Fast Run
+1. Pre-create accounts beforehand (`account_manager.py --create-account --count 10 --proxy-guard`) so `redeem_worker.py` does not pause mid-batch for OTP registration.
+2. Run `redeem_worker.py` in an **Administrator PowerShell**:
+   ```powershell
+   python .\redeem_worker.py --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
+   ```
+   - `device_inject.py daemon` stays resident throughout the batch, caching the `MemProc` handle and `UserCenterPluginModel` pointers so subsequent devices inject in milliseconds without rescanning memory (automatically relaunching MyASUS via `--launch` if the interactive PID exits while a protected zombie PID lingers).
+   - Runnable devices are grouped by `(account, sub)` (`pro` together, `plus` together) to minimize tab switching.
+
+### Multi-VM / Multi-PC Sharding (`--shard K/N`)
+One Windows desktop session runs one `AsusMyASUS.exe` UI instance, so run parallel workers across separate VMs/PCs using `--shard K/N` and separate `accounts.json` files:
+
+```powershell
+# VM 1 (processes 1/3 of devices.txt)
+python .\redeem_worker.py --shard 1/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+
+# VM 2 (processes 2/3 of devices.txt)
+python .\redeem_worker.py --shard 2/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+
+# VM 3 (processes 3/3 of devices.txt)
+python .\redeem_worker.py --shard 3/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+```
+
+### Other Useful Flags
+- `--status`: Print `device_state.json`, `accounts.json`, and regenerate `asus-gemini/device_status_report.csv`.
+- `--sub pro` or `--sub plus`: Filter batch by subscription tier.
+- `--only-wait24`: Process only devices whose 24-hour eligibility cooldown has elapsed.
+- `--only-retry`: Retry only `retry_later` devices.
+- `--force-retry`: Ignore cooldowns/failure cache and retry.
+
+---
+
+## 6. Logs & Output Files
+
+- `logs/redeem_worker.log` & `logs/inject.log`: Worker and injector logs.
+- `device_state.json`: Cached SN status (`new`, `registered`, `wait_24h`, `redeemed`, `invalid_cn`, `other_account`, `retry_later`).
+- `asus-gemini/asus subscriptuon gemini.csv`: Claimed Google AI Pro / Plus activation links.
+- `asus-gemini/device_status_report.csv`: Per-device status report (`SN,MODEL,type,status,short message`).

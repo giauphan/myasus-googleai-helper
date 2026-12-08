@@ -6,10 +6,12 @@ from typing import Callable, Dict, List, Optional, Tuple
 from app.application.account_usecases import AccountSwitcher
 from app.application.ports import (
     AccountStorePort,
+    CoordinationPort,
     LoggerPort,
     MemoryPatcherPort,
     MyAsusUiPort,
     OfferOutputPort,
+    ProxySessionPort,
     ReportOutputPort,
     StateStorePort,
 )
@@ -33,7 +35,8 @@ class RedeemBatchService:
         account_switcher: AccountSwitcher,
         saved_link_reader: Optional[Callable[[str], str]] = None,
         sleep_fn: Optional[Callable[[float], None]] = None,
-        proxy_controller=None,
+        proxy_controller: Optional[ProxySessionPort] = None,
+        coordinator: Optional[CoordinationPort] = None,
     ):
         self.state_store = state_store
         self.account_store = account_store
@@ -46,6 +49,7 @@ class RedeemBatchService:
         self.saved_link_reader = saved_link_reader
         self.sleep_fn = sleep_fn
         self.proxy_controller = proxy_controller
+        self.coordinator = coordinator
 
     def refresh_report(self, report_path: str, devices=None, eligible_subs=None) -> int:
         if not report_path:
@@ -154,6 +158,8 @@ class RedeemBatchService:
                 limit = None if rec_acc in self.account_store.accounts else max(1, opts.max_per_account)
                 self.account_store.add_or_update(rec_acc, max_devices=limit)
                 self.account_store.bind_device(rec_acc, sn)
+            if self.coordinator is not None and self.coordinator.active:
+                self.coordinator.publish_device_outcome(sn, self.state_store.get(sn))
 
         return res.exit_code, link, resolved_acc
 
@@ -180,6 +186,13 @@ class RedeemBatchService:
         active_acc = ""
 
         try:
+            if self.coordinator is not None and self.coordinator.active:
+                merged_items = self.coordinator.sync_state(self.state_store.items)
+                if merged_items != self.state_store.items:
+                    self.state_store.items.clear()
+                    self.state_store.items.update(merged_items)
+                    self.state_store.save()
+
             runnable = []
             for idx, dev in enumerate(devices, 1):
                 srec_init = self.state_store.get(dev.sn)
@@ -229,87 +242,107 @@ class RedeemBatchService:
                 runnable.sort(key=lambda item: (
                     0 if (item[4] and item[4] == active_acc) else (1 if item[4] else 2),
                     item[4] or "",
+                    item[2] or "",
                     item[0],
                 ))
 
             for idx, dev, sub_label, skip_why, _owner in runnable:
-                if not opts.no_account_switch:
-                    active_acc, acc_ok = self.account_switcher.ensure_for_device(
-                        dev.sn,
-                        max_per_account=opts.max_per_account,
-                        current_acc=active_acc,
-                        dry_run=opts.dry_run,
-                    )
-                    if not acc_ok:
+                claimed_remote = False
+                if self.coordinator is not None and self.coordinator.active and not opts.dry_run:
+                    if not self.coordinator.try_claim_device(dev.sn):
                         skip_count += 1
-                        self.logger.log("--- [%d/%d] SKIP SN=%s MODEL=%s (%s): user skipped account switch ---" % (
+                        self.logger.log("--- [%d/%d] SKIP SN=%s MODEL=%s (%s): already claimed/done in Redis ---" % (
                             idx, len(devices), dev.sn, dev.model, sub_label))
                         continue
+                    claimed_remote = True
 
-                if ran_live > 0 and opts.device_delay > 0 and not opts.dry_run and self.sleep_fn:
-                    self.sleep_fn(opts.device_delay)
-                if (
-                    ran_live > 0
-                    and not opts.dry_run
-                    and self.proxy_controller is not None
-                    and getattr(self.proxy_controller, "active", False)
-                    and getattr(self.proxy_controller, "rotate_per_device", False)
-                ):
-                    self.proxy_controller.rotate(reason=f"device:{dev.sn}", session_id=dev.sn)
-                ran_live += 1
-                self.logger.log("=== [%d/%d] SN=%s MODEL=%s (%s) CN=%s [%s] (acc=%s) ===" % (
-                    idx, len(devices), dev.sn, dev.model, sub_label, dev.cn, skip_why, active_acc or "-"))
+                try:
+                    if not opts.no_account_switch:
+                        active_acc, acc_ok = self.account_switcher.ensure_for_device(
+                            dev.sn,
+                            max_per_account=opts.max_per_account,
+                            current_acc=active_acc,
+                            dry_run=opts.dry_run,
+                        )
+                        if not acc_ok:
+                            skip_count += 1
+                            self.logger.log("--- [%d/%d] SKIP SN=%s MODEL=%s (%s): user skipped account switch ---" % (
+                                idx, len(devices), dev.sn, dev.model, sub_label))
+                            continue
 
-                model_override = opts.model_override or dev.model
-                discover = ([prev_model] if prev_model else []) + all_models
-                single_opts = BatchOptions(
-                    cn=dev.cn,
-                    sn=dev.sn,
-                    model=opts.model,
-                    model_override=model_override,
-                    attempts=per_device_attempts,
-                    interval=opts.interval,
-                    submit_delay=opts.submit_delay,
-                    dry_run=opts.dry_run,
-                    no_engine=opts.no_engine,
-                    force_reload=(not opts.no_reload) and (not opts.dry_run),
-                    no_reload=opts.no_reload,
-                    inject_timeout=opts.inject_timeout,
-                    reload_wait=opts.reload_wait,
-                    post_reg_wait=opts.post_reg_wait,
-                    transient_retries=opts.transient_retries,
-                    transient_delay=opts.transient_delay,
-                    device_delay=opts.device_delay,
-                    wait_hours=opts.wait_hours,
-                    max_per_account=opts.max_per_account,
-                )
-                rc, link, new_acc = self.run_single(
-                    cn=dev.cn,
-                    sn=dev.sn,
-                    model=opts.model,
-                    model_override=model_override,
-                    opts=single_opts,
-                    output_path=output_path,
-                    eligible_subs=eligible_subs,
-                    discover_models=discover,
-                    active_account=active_acc,
-                )
-                if new_acc:
-                    active_acc = new_acc
-                prev_model = model_override
-                if not opts.dry_run:
-                    self.refresh_report(report_path, devices=all_devices, eligible_subs=eligible_subs)
-                if rc == 130:
-                    self.logger.log("用户中断批量任务")
-                    return 130
-                if link:
-                    ok_count += 1
+                    if ran_live > 0 and opts.device_delay > 0 and not opts.dry_run and self.sleep_fn:
+                        self.sleep_fn(opts.device_delay)
+                    if (
+                        ran_live > 0
+                        and not opts.dry_run
+                        and self.proxy_controller is not None
+                        and getattr(self.proxy_controller, "active", False)
+                        and getattr(self.proxy_controller, "rotate_per_device", False)
+                    ):
+                        self.proxy_controller.rotate(reason=f"device:{dev.sn}", session_id=dev.sn)
+                    ran_live += 1
+                    self.logger.log("=== [%d/%d] SN=%s MODEL=%s (%s) CN=%s [%s] (acc=%s) ===" % (
+                        idx, len(devices), dev.sn, dev.model, sub_label, dev.cn, skip_why, active_acc or "-"))
+
+                    model_override = opts.model_override or dev.model
+                    discover = ([prev_model] if prev_model else []) + all_models
+                    single_opts = BatchOptions(
+                        cn=dev.cn,
+                        sn=dev.sn,
+                        model=opts.model,
+                        model_override=model_override,
+                        attempts=per_device_attempts,
+                        interval=opts.interval,
+                        submit_delay=opts.submit_delay,
+                        dry_run=opts.dry_run,
+                        no_engine=opts.no_engine,
+                        force_reload=(not opts.no_reload) and (not opts.dry_run),
+                        no_reload=opts.no_reload,
+                        inject_timeout=opts.inject_timeout,
+                        reload_wait=opts.reload_wait,
+                        post_reg_wait=opts.post_reg_wait,
+                        transient_retries=opts.transient_retries,
+                        transient_delay=opts.transient_delay,
+                        device_delay=opts.device_delay,
+                        wait_hours=opts.wait_hours,
+                        max_per_account=opts.max_per_account,
+                    )
+                    rc, link, new_acc = self.run_single(
+                        cn=dev.cn,
+                        sn=dev.sn,
+                        model=opts.model,
+                        model_override=model_override,
+                        opts=single_opts,
+                        output_path=output_path,
+                        eligible_subs=eligible_subs,
+                        discover_models=discover,
+                        active_account=active_acc,
+                    )
+                    if new_acc:
+                        active_acc = new_acc
+                    prev_model = model_override
+                    if not opts.dry_run:
+                        self.refresh_report(report_path, devices=all_devices, eligible_subs=eligible_subs)
+                    if rc == 130:
+                        self.logger.log("用户中断批量任务")
+                        return 130
+                    if link:
+                        ok_count += 1
+                finally:
+                    if claimed_remote and self.coordinator is not None:
+                        self.coordinator.release_device(dev.sn)
         except KeyboardInterrupt:
             self.logger.log("用户中断批量任务")
             return 130
         finally:
             if not opts.dry_run:
                 self.refresh_report(report_path, devices=all_devices, eligible_subs=eligible_subs)
+            close_patcher = getattr(self.patcher, "close", None)
+            if callable(close_patcher):
+                try:
+                    close_patcher()
+                except Exception:
+                    pass
 
         self.logger.log("批量完成：成功获取链接 %d 台，跳过缓存 %d 台（总计 %d 台），状态报告：%s" % (
             ok_count, skip_count, len(devices), report_path))

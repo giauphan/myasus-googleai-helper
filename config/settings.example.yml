@@ -1,0 +1,37 @@
+# Copy this file to `settings.yml` (ignored by .gitignore).
+# You can use `settings.yml`, `accounts_config.json`, or `.env` (env vars override).
+
+imap:
+  host: imap.gmail.com
+  port: 993
+  gmail_user: your_main_gmail@gmail.com
+  gmail_app_password: "xxxx xxxx xxxx xxxx"
+  email_domain: genrostore.com
+  email_prefix: asus
+  default_account_password: "ChangeMe_StrongPass!2026"
+  max_devices_per_account: 2
+  otp_timeout_sec: 120
+  otp_poll_interval_sec: 3.0
+
+proxy:
+  enabled: false
+  use_proxy_guard: true
+  proxy_guard_url: "https://gateway.genrostore.com/custom/proxy-guard"
+  country: VN
+  strategy: dynamic_clean
+  tag: ""
+  session_id: ""
+  dynamic_clean: false
+  mode: upstream
+  fallback_proxy: ""
+  fallback_file: ""
+  rotate_per_device: false
+  apply_system_proxy: true
+
+redis:
+  enabled: false
+  url: "rediss://default:YOUR_UPSTASH_PASSWORD@select-iguana-154447.upstash.io:6379"
+  tls: true
+  prefix: myasus
+  lock_ttl_sec: 300
+  worker_id: ""
