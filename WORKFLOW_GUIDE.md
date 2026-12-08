@@ -1,6 +1,37 @@
 # MyASUS Google AI Helper — Fast Workflow, Proxy Guard & Account Guide
 
-> Covers the modular CLI workflow in `myasus-googleai-helper/` (`redeem_worker.py`, `account_manager.py`, `device_inject.py`), Proxy Guard v1.42.0 integration, and multi-VM sharding.
+> Covers the modular CLI workflow in `myasus-googleai-helper/` (`redeem_worker.py`, `account_manager.py`, `device_inject.py`), `config/` layout, Proxy Guard v1.42.0, Upstash Redis sync, and multi-VM sharding.
+
+---
+
+## ⚡ QUICK START — 3 COMMANDS CẦN NHỚ (COPY & CHẠY)
+
+> **Lưu ý:** Mở PowerShell bằng **Run as Administrator** tại `myasus-googleai-helper\`.
+
+### 1) Tạo sẵn 10 tài khoản ASUS (chạy trước, qua Proxy Guard VN + tự điền OTP & tự lưu)
+```powershell
+python .\account_manager.py --create-account --count 10 --proxy-guard --proxy-country VN
+```
+
+### 2) Chạy Redeem hàng loạt (nhanh, qua Proxy Guard VN)
+* **Chạy 1 máy (hoặc nhiều VM cùng nối Upstash Redis trong `config\.env` / `config\accounts_config.json`):**
+```powershell
+python .\redeem_worker.py --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
+```
+* *(Hoặc nếu **không** dùng Redis và muốn chia tay 3 VM trên cùng `devices.txt`, đổi `--shard 1/3`, `2/3`, `3/3` trên từng VM):*
+```powershell
+python .\redeem_worker.py --shard 1/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+```
+
+### 3) Kiểm tra nhanh (Doctor / Proxy / Redis / Tiến độ)
+```powershell
+python .\account_manager.py --doctor
+python .\account_manager.py --proxy-guard --proxy-country VN --check-proxy
+python .\redeem_worker.py --check-redis
+python .\redeem_worker.py --status
+```
+
+---
 
 ---
 
@@ -20,9 +51,9 @@
 
 ---
 
-## 2. Configuration (`accounts_config.json`)
+## 2. Configuration (`config\accounts_config.json` & `config\.env`)
 
-Copy `accounts_config.example.json` to `accounts_config.json` and fill in your Gmail IMAP App Password, custom domain, default account password, and optional `proxy` settings:
+Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and optionally `config\.env.example` to `config\.env` for `MYASUS_REDIS_URL` / `PROXY_GUARD_URL`):
 
 ```json
 {
