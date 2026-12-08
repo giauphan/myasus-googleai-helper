@@ -20,10 +20,12 @@ import atexit
 import base64
 import ctypes
 from dataclasses import dataclass
+import http.client
 import json
 import os
 import select
 import socket
+import ssl
 import struct
 import sys
 import threading
@@ -142,6 +144,56 @@ def load_proxy_file(path: str) -> List[ProxyLease]:
     return out
 
 
+def _doh_resolve_a(host: str, timeout: float = 5.0) -> str:
+    """Resolve an A record via Cloudflare 1.1.1.1 DoH (by IP) when system DNS fails (Errno 11001)."""
+    if not host or host.replace(".", "").isdigit() or ":" in host:
+        return host
+    try:
+        q = urllib.parse.urlencode({"name": host, "type": "A"})
+        req = urllib.request.Request(
+            f"https://1.1.1.1/dns-query?{q}",
+            headers={"Accept": "application/dns-json", "User-Agent": "myasus-googleai-helper"},
+        )
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        for ans in (data.get("Answer") or []):
+            if int(ans.get("type") or 0) == 1 and ans.get("data"):
+                return str(ans["data"]).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _create_tcp_with_doh(host: str, port: int, timeout: float = 15.0) -> socket.socket:
+    try:
+        return socket.create_connection((host, port), timeout=timeout)
+    except socket.gaierror:
+        ip = _doh_resolve_a(host, timeout=min(5.0, timeout))
+        if not ip:
+            raise
+        return socket.create_connection((ip, port), timeout=timeout)
+
+
+def _dial_upstream_http_proxy(lease: ProxyLease, timeout: float = 15.0) -> socket.socket:
+    """Connect to an HTTP or HTTPS (TLS-over-TCP, e.g. Surfshark :443) upstream proxy."""
+    sock = _create_tcp_with_doh(lease.host, lease.port, timeout=timeout)
+    if (lease.protocol or "").lower() == "https":
+        try:
+            ctx = ssl.create_default_context()
+            tls_sock = ctx.wrap_socket(sock, server_hostname=lease.host)
+            tls_sock.settimeout(timeout)
+            return tls_sock
+        except Exception:
+            try:
+                sock.close()
+            except Exception:
+                pass
+            raise
+    sock.settimeout(timeout)
+    return sock
+
+
 class ProxyGuardClient:
     """REST client for Toolcase Gateway Proxy Guard (v1.42.0)."""
 
@@ -150,6 +202,49 @@ class ProxyGuardClient:
         self.timeout = float(timeout or 12.0)
         # Always bypass system proxy when talking to Proxy Guard itself to prevent loops.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    def _request_via_doh(
+        self,
+        method: str,
+        url: str,
+        headers: Dict[str, str],
+        data_bytes: Optional[bytes],
+        timeout: float,
+    ) -> Tuple[int, Dict[str, Any]]:
+        parsed = urllib.parse.urlparse(url)
+        host = parsed.hostname or ""
+        ip = _doh_resolve_a(host, timeout=5.0)
+        if not ip:
+            raise socket.gaierror(11001, f"getaddrinfo failed for {host}")
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        path_q = parsed.path or "/"
+        if parsed.query:
+            path_q += "?" + parsed.query
+        req_headers = dict(headers)
+        req_headers["Host"] = host if port in (80, 443) else f"{host}:{port}"
+
+        class _SniHttpsConn(http.client.HTTPSConnection):
+            def connect(self_conn):
+                raw = socket.create_connection((ip, port), self_conn.timeout, self_conn.source_address)
+                ctx = ssl.create_default_context()
+                self_conn.sock = ctx.wrap_socket(raw, server_hostname=host)
+
+        conn = (
+            _SniHttpsConn(ip, port, timeout=timeout)
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection(ip, port, timeout=timeout)
+        )
+        try:
+            conn.request(method.upper(), path_q, body=data_bytes, headers=req_headers)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", "replace")
+            try:
+                parsed_body = json.loads(raw) if raw.strip() else {}
+            except Exception:
+                parsed_body = {"error": raw[:200]}
+            return int(resp.status), (parsed_body if isinstance(parsed_body, dict) else {"result": parsed_body})
+        finally:
+            conn.close()
 
     def _request_json(
         self,
@@ -167,24 +262,39 @@ class ProxyGuardClient:
         if payload is not None:
             data_bytes = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
-        try:
-            with self._opener.open(req, timeout=timeout or self.timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-                return int(getattr(resp, "status", 200)), (json.loads(raw) if raw.strip() else {})
-        except urllib.error.HTTPError as he:
-            raw = ""
+        eff_timeout = timeout or self.timeout
+        last_err = ""
+        for attempt in range(2):
+            req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method.upper())
             try:
-                raw = he.read().decode("utf-8", "replace")
-            except Exception:
-                pass
-            try:
-                parsed = json.loads(raw) if raw.strip() else {"error": str(he)}
-            except Exception:
-                parsed = {"error": raw or str(he)}
-            return int(he.code), parsed
-        except Exception as exc:
-            return 0, {"error": str(exc)}
+                with self._opener.open(req, timeout=eff_timeout) as resp:
+                    raw = resp.read().decode("utf-8", "replace")
+                    return int(getattr(resp, "status", 200)), (json.loads(raw) if raw.strip() else {})
+            except urllib.error.HTTPError as he:
+                raw = ""
+                try:
+                    raw = he.read().decode("utf-8", "replace")
+                except Exception:
+                    pass
+                try:
+                    parsed = json.loads(raw) if raw.strip() else {"error": str(he)}
+                except Exception:
+                    parsed = {"error": raw or str(he)}
+                return int(he.code), parsed
+            except urllib.error.URLError as ue:
+                last_err = str(ue)
+                if isinstance(getattr(ue, "reason", None), socket.gaierror) or "11001" in last_err or "getaddrinfo" in last_err:
+                    try:
+                        return self._request_via_doh(method, url, headers, data_bytes, eff_timeout)
+                    except Exception as doh_exc:
+                        last_err = f"{ue} (DoH fallback: {doh_exc})"
+                if attempt == 0:
+                    time.sleep(0.4)
+            except Exception as exc:
+                last_err = str(exc)
+                if attempt == 0:
+                    time.sleep(0.4)
+        return 0, {"error": f"{url} -> {last_err}"}
 
     def lease_next(
         self,
@@ -574,8 +684,7 @@ class LocalAuthProxyRelay:
                     upstream = _dial_socks5(lease, dst_host, dst_port, timeout=15.0)
                     client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 else:
-                    upstream = socket.create_connection((lease.host, lease.port), timeout=15.0)
-                    upstream.settimeout(15.0)
+                    upstream = _dial_upstream_http_proxy(lease, timeout=15.0)
                     out_lines = [f"CONNECT {dst_host}:{dst_port} {version}", f"Host: {dst_host}:{dst_port}"]
                     if lease.username:
                         tok = base64.b64encode(f"{lease.username}:{lease.password}".encode("utf-8")).decode("ascii")
@@ -630,7 +739,7 @@ class LocalAuthProxyRelay:
                         fwd_lines.append(ln)
                 upstream.sendall(("\r\n".join(fwd_lines) + "\r\n\r\n").encode("latin-1") + rest_bytes)
             else:
-                upstream = socket.create_connection((lease.host, lease.port), timeout=15.0)
+                upstream = _dial_upstream_http_proxy(lease, timeout=15.0)
                 fwd_lines = [lines[0]]
                 for ln in lines[1:]:
                     if not ln.lower().startswith("proxy-authorization:"):
