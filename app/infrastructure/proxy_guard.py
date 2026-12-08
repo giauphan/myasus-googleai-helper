@@ -879,6 +879,59 @@ def cleanup_stale_local_wininet_proxy() -> Optional[str]:
         return None
 
 
+def force_disable_wininet_proxy() -> Optional[str]:
+    """Unconditionally turn off HKCU WinINET proxy (ProxyEnable=0 + DefaultConnectionSettings) and notify Windows."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except Exception:
+        return None
+    reg_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    disabled_parts: List[str] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
+            try:
+                enabled = int(winreg.QueryValueEx(key, "ProxyEnable")[0])
+            except FileNotFoundError:
+                enabled = 0
+            try:
+                server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "").strip()
+            except FileNotFoundError:
+                server = ""
+            if enabled != 0:
+                winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                disabled_parts.append(f"ProxyEnable=0 (was {server or '1'})")
+            if server:
+                try:
+                    winreg.DeleteValue(key, "ProxyServer")
+                except FileNotFoundError:
+                    pass
+        try:
+            conn_path = reg_path + r"\Connections"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, conn_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as ckey:
+                raw_val, vtype = winreg.QueryValueEx(ckey, "DefaultConnectionSettings")
+                if isinstance(raw_val, (bytes, bytearray)) and len(raw_val) > 8:
+                    buf = bytearray(raw_val)
+                    if buf[8] & 0x02:
+                        buf[8] &= ~0x02
+                        winreg.SetValueEx(ckey, "DefaultConnectionSettings", 0, vtype, bytes(buf))
+                        disabled_parts.append("DefaultConnectionSettings=direct")
+        except Exception:
+            pass
+        if disabled_parts:
+            try:
+                wininet = ctypes.windll.wininet
+                wininet.InternetSetOptionW(0, 39, 0, 0)
+                wininet.InternetSetOptionW(0, 37, 0, 0)
+            except Exception:
+                pass
+            return ", ".join(disabled_parts)
+        return None
+    except Exception:
+        return None
+
+
 class WindowsSystemProxyManager:
     """Applies and restores HKCU WinINET system proxy so MyASUS & WebView2 use the local relay."""
 

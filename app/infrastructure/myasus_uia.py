@@ -1453,8 +1453,13 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
           $w = Open-SsoLoginScreen (Get-Win)
           continue
         }
-        Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
-        Log 'prepare_register: WebView2 error page detected -> fail fast'
+        if ($errTxt -match "ERR_PROXY_CONNECTION_FAILED|something wrong with the proxy server") {
+          Log 'UI_DETAIL=PAGE_ERROR_PROXY_FAILED'
+          Log 'prepare_register: WebView2 proxy error detected -> fail fast'
+        } else {
+          Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
+          Log 'prepare_register: WebView2 error page detected -> fail fast'
+        }
         return $false
       }
     }
@@ -2379,6 +2384,37 @@ class PowerShellMyAsusUiDriver:
             return b"AsusMyASUS.exe" in out
         except Exception:
             return False
+
+    def restart_app(self, wait_sec: float = 12.0) -> bool:
+        """Force-close AsusMyASUS.exe and relaunch it so WebView2 drops any cached proxy state."""
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "AsusMyASUS.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except Exception:
+            pass
+        time.sleep(1.5)
+        try:
+            env = os.environ.copy()
+            env.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--remote-debugging-port=9222")
+            subprocess.Popen(
+                ["explorer.exe", r"shell:AppsFolder\B9ECED6F.ASUSPCAssistant_qmba6cd70vzyy!App"],
+                env=env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except Exception:
+            return False
+        deadline = time.time() + max(5.0, float(wait_sec))
+        while time.time() < deadline:
+            if self.is_running():
+                time.sleep(3.0)
+                return True
+            time.sleep(0.5)
+        return False
 
     def has_competing_injector(self) -> bool:
         try:

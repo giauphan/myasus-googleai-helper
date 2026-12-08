@@ -107,6 +107,14 @@ def create_account_interactive(
                         on_form_error_cb(ui_detail or "form_error")
                     except Exception:
                         pass
+                if ui_detail == "PAGE_ERROR_PROXY_FAILED" and hasattr(ui, "restart_app"):
+                    prompter.print_line("[MyASUS] Dang khoi dong lai MyASUS de xoa cache proxy WebView2...")
+                    try:
+                        ui.restart_app()
+                    except Exception:
+                        pass
+                    time.sleep(1.5)
+                    continue
                 recovered_cdp = False
                 try:
                     cdp_obj = getattr(ui, "cdp", None)

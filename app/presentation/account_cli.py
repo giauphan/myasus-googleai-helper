@@ -18,6 +18,7 @@ from app.infrastructure.proxy_guard import (
     ProxySessionController,
     VALID_STRATEGIES,
     cleanup_stale_local_wininet_proxy,
+    force_disable_wininet_proxy,
 )
 from app.infrastructure.storage import (
     JsonAccountStore,
@@ -540,6 +541,19 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         try:
             consecutive_fails = 0
             def _on_form_err(reason: str) -> None:
+                nonlocal proxy_ctrl
+                if "PAGE_ERROR_PROXY_FAILED" in (reason or ""):
+                    if proxy_ctrl is not None:
+                        if proxy_ctrl.active:
+                            proxy_ctrl.report_result(success=False)
+                        proxy_ctrl.stop()
+                        proxy_ctrl = None
+                    off_res = force_disable_wininet_proxy()
+                    prompter.print_line(
+                        "[PROXY] Phat hien loi proxy (ERR_PROXY_CONNECTION_FAILED) -> da TAT proxy (%s) & chuyen sang direct."
+                        % (off_res or "direct")
+                    )
+                    return
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=False)
                     proxy_ctrl.rotate(reason=f"form_err:{reason}")
@@ -560,11 +574,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     max_devices=a.max_devices,
                     custom_password=a.password,
                     auto_confirm=True,
-                    on_form_error_cb=(
-                        _on_form_err
-                        if (proxy_ctrl is not None and proxy_ctrl.active)
-                        else None
-                    ),
+                    on_form_error_cb=_on_form_err,
                 )
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=(rc == 0), status_code=(200 if rc == 0 else None))
