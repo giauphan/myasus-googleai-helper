@@ -98,7 +98,8 @@ class CamoufoxAsusAccountDriver:
         return bool(self._started and self._page is not None)
 
     def probe_current_account(self) -> str:
-        return ""
+        acct, _ = self.probe_sso_state()
+        return acct
 
     def probe_sso_state(self) -> Tuple[str, str]:
         if not self.is_running():
@@ -195,8 +196,7 @@ class CamoufoxAsusAccountDriver:
                     loc = page.locator(sel).first
                     loc.scroll_into_view_if_needed(timeout=5000)
                     loc.click(timeout=5000)
-                    loc.press("Control+a")
-                    loc.press("Backspace")
+                    loc.fill("", timeout=3000)
                     loc.press_sequentially(val, delay=18, timeout=15000)
                     page.keyboard.press("Tab")
                     if (loc.input_value(timeout=3000) or "") != val:
@@ -476,10 +476,10 @@ class CamoufoxAsusAccountDriver:
                     }}
                   }}
                   await sleep(250);
-                  const btns = Array.from(document.querySelectorAll('button, input[type="submit"]')).filter(isVis);
+                  const btns = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
                   const sub = btns.find(b => /^(Xác nhận|Xác minh|Gửi|Tiếp tục|Hoàn tất|Verify|Confirm|Submit|Next|Continue|送出|驗證|確認)$/i.test((b.textContent || b.value || '').trim()))
-                    || btns.find(b => /submit|verify|confirm/i.test((b.id || '') + ' ' + (b.className || '')));
-                  if (sub && !sub.disabled) sub.click();
+                    || btns.find(b => /ButtonBlue|submit|verify|confirm/i.test((b.id || '') + ' ' + (b.className || '')));
+                  if (sub && !sub.disabled && !sub.hasAttribute('inert')) sub.click();
                   await sleep(1500);
                   return true;
                 }}"""

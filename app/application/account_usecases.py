@@ -168,7 +168,7 @@ def create_account_interactive(
             break
 
     filled_ui = False
-    if ui_active and ui is not None:
+    if ui is not None and ui.is_running():
         filled_ui = ui.fill_otp_code(code)
     copied = clipboard.copy(code)
     tags = []
