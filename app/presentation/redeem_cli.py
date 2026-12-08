@@ -169,7 +169,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except Exception:
         pass
-    load_dotenv(resolve_config_path(base_dir, ".env"))
+    load_dotenv(os.path.join(base_dir, "config", ".env"))
+    load_dotenv(os.path.join(base_dir, ".env"))
 
     default_devices = os.path.join(base_dir, "devices.txt")
     default_output = os.path.join(base_dir, "asus-gemini", "asus subscriptuon gemini.csv")
@@ -256,9 +257,10 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
         if eff_fb_file and not os.path.isabs(eff_fb_file):
             eff_fb_file = os.path.join(base_dir, eff_fb_file)
+        env_pg_url = (os.environ.get("PROXY_GUARD_URL") or "").strip()
         proxy_ctrl = ProxySessionController(
             use_proxy_guard=eff_use_pg,
-            proxy_guard_url=(a.proxy_guard_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
+            proxy_guard_url=(a.proxy_guard_url or env_pg_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
             country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
             strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "dynamic_clean"),
             tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),

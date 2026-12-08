@@ -379,7 +379,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     except Exception:
         pass
     root_dir = infer_project_root(default_accounts_file)
-    load_dotenv(resolve_config_path(root_dir, ".env"))
+    load_dotenv(os.path.join(root_dir, "config", ".env"))
+    load_dotenv(os.path.join(root_dir, ".env"))
     ap = argparse.ArgumentParser(description="Quan ly tai khoan ASUS (max 2 may/acc) & doc OTP Gmail IMAP")
     ap.add_argument("--config", default=default_config_file, help="File cau hinh Gmail IMAP (accounts_config.json)")
     ap.add_argument("--accounts", default=default_accounts_file, help="File danh sach tai khoan ASUS (accounts.json)")
@@ -428,9 +429,10 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
         if eff_fb_file and not os.path.isabs(eff_fb_file):
             eff_fb_file = os.path.join(base_cfg_dir, eff_fb_file)
+        env_pg_url = (os.environ.get("PROXY_GUARD_URL") or "").strip()
         proxy_ctrl = ProxySessionController(
             use_proxy_guard=eff_use_pg,
-            proxy_guard_url=(a.proxy_guard_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
+            proxy_guard_url=(a.proxy_guard_url or env_pg_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
             country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
             strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "dynamic_clean"),
             tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),

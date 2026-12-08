@@ -36,10 +36,24 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 
-DEFAULT_PROXY_GUARD_URL = (
-    os.environ.get("PROXY_GUARD_URL")
-    or "https://gateway.genrostore.com/custom/proxy-guard"
-).rstrip("/")
+_CANONICAL_PROXY_GUARD_URL = "https://gateway.genrostore.com/custom/proxy-guard"
+_PLACEHOLDER_HOSTS = ("domain.example", "example.com", "example.org", "your-gateway", "your_domain")
+
+
+def sanitize_proxy_guard_url(url: str) -> str:
+    """Replace placeholder docs URLs like https://domain.example/... with the real gateway URL."""
+    s = (url or "").strip().rstrip("/")
+    if not s:
+        return _CANONICAL_PROXY_GUARD_URL
+    low = s.lower()
+    if any(p in low for p in _PLACEHOLDER_HOSTS):
+        return _CANONICAL_PROXY_GUARD_URL
+    return s
+
+
+DEFAULT_PROXY_GUARD_URL = sanitize_proxy_guard_url(
+    os.environ.get("PROXY_GUARD_URL") or _CANONICAL_PROXY_GUARD_URL
+)
 
 VALID_STRATEGIES = (
     "round_robin",
@@ -198,7 +212,7 @@ class ProxyGuardClient:
     """REST client for Toolcase Gateway Proxy Guard (v1.42.0)."""
 
     def __init__(self, base_url: str = DEFAULT_PROXY_GUARD_URL, timeout: float = 12.0):
-        self.base_url = (base_url or DEFAULT_PROXY_GUARD_URL).rstrip("/")
+        self.base_url = sanitize_proxy_guard_url(base_url or DEFAULT_PROXY_GUARD_URL)
         self.timeout = float(timeout or 12.0)
         # Always bypass system proxy when talking to Proxy Guard itself to prevent loops.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -889,7 +903,7 @@ class ProxySessionController:
         logger=None,
     ):
         self.use_proxy_guard = bool(use_proxy_guard)
-        self.proxy_guard_url = (proxy_guard_url or DEFAULT_PROXY_GUARD_URL).rstrip("/")
+        self.proxy_guard_url = sanitize_proxy_guard_url(proxy_guard_url or DEFAULT_PROXY_GUARD_URL)
         self.country = (country or "").strip().upper()
         self.strategy = (strategy or "").strip()
         self.tag = (tag or "").strip()
