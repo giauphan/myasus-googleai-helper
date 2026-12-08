@@ -530,8 +530,10 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
             prompter.print_line("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
         try:
-            for idx in range(total):
-                if idx > 0 and proxy_ctrl is not None and proxy_ctrl.active:
+            consecutive_fails = 0
+            while created < total:
+                idx = created
+                if (idx > 0 or consecutive_fails > 0) and proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.rotate(reason=f"create_account:{idx + 1}")
                 if total > 1:
                     prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
@@ -545,15 +547,27 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     max_devices=a.max_devices,
                     custom_password=a.password,
                     auto_confirm=True,
+                    on_form_error_cb=(
+                        (lambda reason: proxy_ctrl.rotate(reason=f"form_err:{reason}"))
+                        if (proxy_ctrl is not None and proxy_ctrl.active)
+                        else None
+                    ),
                 )
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=(rc == 0), status_code=(200 if rc == 0 else None))
                 if rc != 0:
+                    consecutive_fails += 1
+                    if total > 1 and consecutive_fails <= 3:
+                        prompter.print_line("[RETRY] Luot tao tai khoan %d/%d loi -> thu lai voi proxy moi (lan %d/3)..." % (
+                            idx + 1, total, consecutive_fails))
+                        time.sleep(1.5)
+                        continue
                     if total > 1:
                         prompter.print_line("[STOP] Dung sau %d/%d tai khoan." % (created, total))
                     return rc
+                consecutive_fails = 0
                 created += 1
-                if idx + 1 < total:
+                if created < total:
                     pool.load()
                     if ui.is_running():
                         prompter.print_line("[MyASUS] Dong popup 'Remember ASUS ID' (neu co) & dang xuat de tao tai khoan tiep...")

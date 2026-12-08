@@ -18,6 +18,10 @@ python .\account_manager.py --create-account --count 10 --proxy-guard --proxy-co
 ```powershell
 python .\redeem_worker.py --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
 ```
+* *(Khi thêm SN mới vào `devices.txt` từ 1 máy, chạy lệnh này để đẩy list mới lên Redis cho mọi VM khác tự kéo về; thêm `--watch-redis` nếu muốn VM tự đợi SN mới 15s/lần):*
+```powershell
+python .\redeem_worker.py --push-devices
+```
 * *(Hoặc nếu **không** dùng Redis và muốn chia tay 3 VM trên cùng `devices.txt`, đổi `--shard 1/3`, `2/3`, `3/3` trên từng VM):*
 ```powershell
 python .\redeem_worker.py --shard 1/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5

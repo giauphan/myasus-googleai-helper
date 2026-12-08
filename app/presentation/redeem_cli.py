@@ -234,6 +234,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--worker-id", default="", help="Ten worker ID khi chay nhieu may/VM (mac dinh: hostname-pid)")
     ap.add_argument("--no-redis", action="store_true", help="Tat dong bo Redis ngay ca khi redis.enabled=true trong accounts_config.json")
     ap.add_argument("--check-redis", action="store_true", help="Kiem tra ket noi Redis TLS (PING + state hash) roi thoat")
+    ap.add_argument("--push-devices", action="store_true", help="Day danh sach devices.txt len Redis de cac may/VM khac tu dong keo ve chay")
+    ap.add_argument("--watch-redis", action="store_true", help="Tiep tuc cho Redis 15s/lan de nhan them may moi khi het queue")
     a = ap.parse_args(argv)
 
     logger = FileLogger(log_path)
@@ -293,7 +295,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     env_redis_url = (os.environ.get("MYASUS_REDIS_URL") or os.environ.get("REDIS_URL") or "").strip()
     eff_redis_url = (a.redis_url or env_redis_url or (cfg_redis.url if cfg_redis else "")).strip()
     redis_enabled = (not a.no_redis) and bool(eff_redis_url) and bool(
-        a.redis_url or env_redis_url or a.check_redis or (cfg_redis and cfg_redis.enabled)
+        a.redis_url or env_redis_url or a.check_redis or a.push_devices or a.watch_redis or (cfg_redis and cfg_redis.enabled)
     )
     redis_coord = None
     if redis_enabled:
@@ -316,6 +318,25 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
                 return 1
             remote_cnt = len(redis_coord._client.hgetall_dict(redis_coord.state_hash_key))
             logger.log("[REDIS CHECK] OK -> state_hash=%s entries=%d" % (redis_coord.state_hash_key, remote_cnt))
+            return 0
+        finally:
+            redis_coord.close()
+
+    if a.push_devices:
+        if redis_coord is None:
+            logger.log("[REDIS PUSH] Missing Redis URL (--redis-url, MYASUS_REDIS_URL, or config/accounts_config.json redis.url)")
+            return 2
+        if not os.path.exists(a.input):
+            logger.log("找不到设备列表文件：%s" % a.input)
+            return 2
+        push_list = load_devices(a.input, logger=logger)
+        if not push_list:
+            logger.log("设备列表为空：%s" % a.input)
+            return 2
+        try:
+            if not redis_coord.connect():
+                return 1
+            redis_coord.push_devices(push_list)
             return 0
         finally:
             redis_coord.close()
@@ -477,6 +498,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             output_path=a.output,
             report_path=a.report_csv,
             eligible_subs=eligible_subs,
+            watch_redis=a.watch_redis,
         )
     finally:
         if redis_coord is not None:

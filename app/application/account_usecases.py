@@ -36,6 +36,8 @@ def create_account_interactive(
     custom_email: str = "",
     custom_password: str = "",
     auto_confirm: bool = False,
+    on_form_error_cb: Optional[Callable[[str], None]] = None,
+    max_form_retries: int = 2,
 ) -> int:
     """Guide user through ASUS SSO sign-up (pausing for visible reCAPTCHA) and fetch IMAP OTP."""
     email_domain = (cfg.email_domain or "").strip().lower()
@@ -71,34 +73,63 @@ def create_account_interactive(
         if ui_active and normalize_email(ui.probe_current_account()):
             prompter.print_line("[MyASUS] Dang dang xuat tai khoan hien tai de mo form dang ky...")
             ui.logout_current_account()
-        max_email_tries = 1 if fixed_email else 20
-        for _try in range(max_email_tries):
-            ui_prepared, ui_detail = ui.prepare_register_form(email_addr, password)
-            if ui_prepared or ui_detail != "EMAIL_EXISTS":
-                break
-            prompter.print_line("[MyASUS] Email '%s' da duoc dang ky ASUS/ROG truoc do -> danh dau 'existing' va thu email ke tiep..." % email_addr)
-            account_store.add_or_update(
-                email_addr,
-                max_devices=max_devices,
-                status="existing",
-                note="already registered as ASUS/ROG account",
-            )
-            if fixed_email:
+        max_form_attempts = max(1, int(max_form_retries) + 1)
+        for form_try in range(max_form_attempts):
+            max_email_tries = 1 if fixed_email else 20
+            for _try in range(max_email_tries):
+                ui_prepared, ui_detail = ui.prepare_register_form(email_addr, password)
+                if ui_prepared or ui_detail != "EMAIL_EXISTS":
+                    break
+                prompter.print_line("[MyASUS] Email '%s' da duoc dang ky ASUS/ROG truoc do -> danh dau 'existing' va thu email ke tiep..." % email_addr)
+                account_store.add_or_update(
+                    email_addr,
+                    max_devices=max_devices,
+                    status="existing",
+                    note="already registered as ASUS/ROG account",
+                )
+                if fixed_email:
+                    return 1
+                email_addr = _pick_next_email()
+                prompter.print_line("Email moi: %s" % email_addr)
+                clipboard.copy(email_addr)
+            if ui_detail == "EMAIL_EXISTS":
+                prompter.print_line("[ERR] Khong tim duoc email chua dang ky sau %d lan thu." % max_email_tries)
                 return 1
-            email_addr = _pick_next_email()
-            prompter.print_line("Email moi: %s" % email_addr)
-            clipboard.copy(email_addr)
-        if ui_detail == "EMAIL_EXISTS":
-            prompter.print_line("[ERR] Khong tim duoc email chua dang ky sau %d lan thu." % max_email_tries)
-            return 1
+            if ui_prepared:
+                break
+            if form_try + 1 < max_form_attempts:
+                prompter.print_line(
+                    "[WARN] Form dang ky loi (%s) -> xoay proxy/tai lai trang & thu lai (%d/%d)..."
+                    % (ui_detail or "timeout", form_try + 1, max_form_attempts - 1)
+                )
+                if callable(on_form_error_cb):
+                    try:
+                        on_form_error_cb(ui_detail or "form_error")
+                    except Exception:
+                        pass
+                try:
+                    cdp_obj = getattr(ui, "cdp", None)
+                    if cdp_obj is not None and hasattr(cdp_obj, "recover_error_page"):
+                        cdp_obj.recover_error_page()
+                except Exception:
+                    pass
+                if ui_active:
+                    try:
+                        ui.logout_current_account()
+                    except Exception:
+                        pass
+                time.sleep(2.0)
 
     if ui_prepared:
         prompter.print_line("\n[MyASUS] Da tu dien form dang ky (%s)." % (ui_detail or "OK"))
         prompter.print_line("Chi can kiem tra Birthday/checkbox (neu thieu) -> bam '加入帳號'")
     else:
-        clipboard.copy(email_addr)
         msg_hint = ui_detail or ("Chua tim thay form dang ky." if ui_active else "MyASUS/cua so dang ky chua mo.")
         prompter.print_line("\n[MyASUS UI] %s" % msg_hint)
+        if auto_confirm:
+            prompter.print_line("[ERR] Form dang ky chua mo/loi sau khi thu lai -> bo qua luot nay (khong cho OTP 120s).")
+            return 1
+        clipboard.copy(email_addr)
         prompter.print_line("Buoc 1: Tren MyASUS / trinh duyet ASUS -> mo '立即註冊' (Sign up).")
         prompter.print_line("Buoc 2: Dan Email + Password, chon Birthday, tick checkbox va bam '加入帳號'.")
         prompter.print_line("Password (de dan khi can): %s" % password)

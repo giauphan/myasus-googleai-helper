@@ -16,6 +16,8 @@ import time
 import urllib.parse
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.domain.models import DeviceEntry
+
 
 class RedisError(RuntimeError):
     """Raised when Redis returns an error reply or fails to connect."""
@@ -269,6 +271,10 @@ class RedisCoordinator:
     def state_hash_key(self) -> str:
         return f"{self.prefix}:state"
 
+    @property
+    def devices_hash_key(self) -> str:
+        return f"{self.prefix}:devices"
+
     def _sn_lock_key(self, sn: str) -> str:
         return f"{self.prefix}:lock:sn:{(sn or '').strip().upper()}"
 
@@ -384,6 +390,62 @@ class RedisCoordinator:
             self._client.hset(self.state_hash_key, norm_sn, json.dumps(rec, ensure_ascii=False))
         except Exception as exc:
             self._log("[REDIS] Publish state warning SN=%s: %s" % (norm_sn, exc))
+
+    def push_devices(self, devices: List[DeviceEntry]) -> int:
+        """Push/merge DeviceEntry items into Redis <prefix>:devices hash so all VMs share one list."""
+        if not self._active or not devices:
+            return 0
+        try:
+            existing = self._client.hgetall_dict(self.devices_hash_key)
+        except Exception as exc:
+            self._log("[REDIS] Read devices warning: %s" % exc)
+            existing = {}
+
+        to_push: Dict[str, str] = {}
+        for d in devices:
+            sn = (d.sn or "").strip().upper()
+            if not sn:
+                continue
+            payload = json.dumps(
+                {"sn": sn, "model": (d.model or "").strip().upper(), "cn": (d.cn or "").strip().upper()},
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+            if existing.get(sn) != payload:
+                to_push[sn] = payload
+        if to_push:
+            try:
+                self._client.hmset_fields(self.devices_hash_key, to_push)
+                self._log("[REDIS] Pushed/updated %d device(s) to %s (total=%d)" % (
+                    len(to_push), self.devices_hash_key, len(set(existing.keys()) | set(to_push.keys()))))
+            except Exception as exc:
+                self._log("[REDIS] Push devices warning: %s" % exc)
+                return 0
+        return len(to_push)
+
+    def pull_devices(self) -> List[DeviceEntry]:
+        """Pull all shared devices from Redis <prefix>:devices hash."""
+        if not self._active:
+            return []
+        try:
+            raw = self._client.hgetall_dict(self.devices_hash_key)
+        except Exception as exc:
+            self._log("[REDIS] Pull devices warning: %s" % exc)
+            return []
+        out: List[DeviceEntry] = []
+        for sn_k in sorted(raw.keys()):
+            try:
+                obj = json.loads(raw[sn_k])
+                if not isinstance(obj, dict):
+                    continue
+                sn = (obj.get("sn") or sn_k).strip().upper()
+                model = (obj.get("model") or "").strip().upper()
+                cn = (obj.get("cn") or "").strip().upper()
+                if sn and cn:
+                    out.append(DeviceEntry(sn=sn, model=model, cn=cn))
+            except Exception:
+                continue
+        return out
 
     def close(self) -> None:
         for sn in list(self._claimed_sns):

@@ -698,14 +698,33 @@ class LocalAuthProxyRelay:
                     upstream = _dial_socks5(lease, dst_host, dst_port, timeout=15.0)
                     client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                 else:
-                    upstream = _dial_upstream_http_proxy(lease, timeout=15.0)
                     out_lines = [f"CONNECT {dst_host}:{dst_port} {version}", f"Host: {dst_host}:{dst_port}"]
                     if lease.username:
                         tok = base64.b64encode(f"{lease.username}:{lease.password}".encode("utf-8")).decode("ascii")
                         out_lines.append(f"Proxy-Authorization: Basic {tok}")
                     out_lines.append("Proxy-Connection: Keep-Alive")
-                    upstream.sendall(("\r\n".join(out_lines) + "\r\n\r\n").encode("latin-1"))
-                    resp_raw = _recv_until(upstream, b"\r\n\r\n")
+                    connect_req = ("\r\n".join(out_lines) + "\r\n\r\n").encode("latin-1")
+
+                    resp_raw = b""
+                    for dial_try in range(2):
+                        try:
+                            upstream = _dial_upstream_http_proxy(lease, timeout=15.0)
+                            upstream.sendall(connect_req)
+                            resp_raw = _recv_until(upstream, b"\r\n\r\n")
+                            if resp_raw:
+                                break
+                            raise EOFError("empty CONNECT response")
+                        except (OSError, EOFError, ssl.SSLError):
+                            if upstream is not None:
+                                try:
+                                    upstream.close()
+                                except Exception:
+                                    pass
+                                upstream = None
+                            if dial_try == 1:
+                                raise
+                            time.sleep(0.2)
+
                     first_line = resp_raw.split(b"\r\n", 1)[0].decode("latin-1", "replace")
                     parts = first_line.split(" ", 2)
                     code = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 502

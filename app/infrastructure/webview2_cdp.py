@@ -223,6 +223,41 @@ class WebView2CdpClient:
         cands = self.find_asus_sso_targets()
         return cands[0] if cands else None
 
+    def recover_error_page(self) -> bool:
+        """Detect Chromium error pages (ERR_CONNECTION_CLOSED / chrome-error://) in WebView2 and reload."""
+        targets = self.list_targets(timeout=1.0)
+        recovered = False
+        for t in targets:
+            ws = t.get("webSocketDebuggerUrl") or ""
+            ttype = (t.get("type") or "").lower()
+            if not ws or ttype in ("service_worker", "shared_worker", "worker"):
+                continue
+            url = (t.get("url") or "").lower()
+            try:
+                is_err = url.startswith("chrome-error://") or bool(
+                    self._eval_js(
+                        ws,
+                        """(() => {
+                          if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) return false;
+                          const href = (location.href || '').toLowerCase();
+                          if (href.startsWith('chrome-error://')) return true;
+                          const txt = document.body ? (document.body.innerText || '') : '';
+                          return /ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection/i.test(txt);
+                        })()""",
+                        timeout=2.5,
+                    )
+                )
+                if is_err:
+                    self._eval_js(
+                        ws,
+                        "(() => { try { if (location.href.startsWith('chrome-error://') && history.length > 1) { history.back(); } else { location.reload(); } } catch (_) { location.reload(); } return true; })()",
+                        timeout=3.0,
+                    )
+                    recovered = True
+            except Exception:
+                continue
+        return recovered
+
     def _eval_js(self, ws_url: str, js_code: str, timeout: float = 15.0) -> Any:
         res = _cdp_rpc(
             ws_url,
@@ -409,9 +444,15 @@ class WebView2CdpClient:
         ready_ws_list: List[str] = []
         last_switch_ts = 0.0
         saw_any_sso_dom = False
+        recovered_err_once = False
         for tick in range(22):
             cands = self.find_asus_sso_targets()
             if not cands:
+                if not recovered_err_once and self.recover_error_page():
+                    recovered_err_once = True
+                    saw_any_sso_dom = True
+                    time.sleep(1.5)
+                    continue
                 if tick >= 4:
                     return None
                 time.sleep(0.45)
@@ -752,9 +793,15 @@ class WebView2CdpClient:
         ready_ws = ""
         last_signup_ts = 0.0
         saw_sso_dom = False
+        recovered_err_once = False
         for tick in range(25):
             cands = self.find_asus_sso_targets()
             if not cands:
+                if not recovered_err_once and self.recover_error_page():
+                    recovered_err_once = True
+                    saw_sso_dom = True
+                    time.sleep(1.5)
+                    continue
                 if tick >= 3:
                     return None
                 time.sleep(0.4)
