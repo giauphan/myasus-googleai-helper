@@ -11,6 +11,10 @@ from app.application.account_usecases import AccountSwitcher, create_account_int
 from app.domain.models import DEFAULT_MAX_DEVICES
 from app.domain.policies import normalize_email, normalize_sn
 from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_ticket_from_input
+from app.infrastructure.camoufox_signup import (
+    CamoufoxAsusAccountDriver,
+    DEFAULT_ASUS_SIGNUP_URL,
+)
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
 from app.infrastructure.proxy_guard import (
@@ -396,6 +400,9 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--wait-otp", action="store_true", help="Cho va lay ma OTP ASUS tu Gmail IMAP")
     ap.add_argument("--to", default="", help="Loc OTP gui den dia chi email cu the (alias)")
     ap.add_argument("--create-account", action="store_true", help="Tao tai khoan ASUS moi (ho tro OTP + dung cho reCAPTCHA)")
+    ap.add_argument("--camoufox", action="store_true", help="Dung trinh duyet Camoufox mo https://account.asus.com/vn/signup.aspx de tao tai khoan (khong can MyASUS UI)")
+    ap.add_argument("--signup-url", default=DEFAULT_ASUS_SIGNUP_URL, help="URL trang dang ky ASUS cho --camoufox (mac dinh: %s)" % DEFAULT_ASUS_SIGNUP_URL)
+    ap.add_argument("--headless", action="store_true", help="Chay Camoufox o che do an (khong khuyen nghi neu can bam reCAPTCHA)")
     ap.add_argument("--count", type=int, default=1, help="So tai khoan ASUS can tao lien tiep khi dung --create-account (mac dinh 1)")
     ap.add_argument("--add", default="", help="Them thu cong mot tai khoan ASUS co san vao pool (email)")
     ap.add_argument("--password", default="", help="Mat khau cho --add hoac --create-account")
@@ -446,7 +453,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
             fallback_proxy=eff_fb_proxy,
             fallback_file=eff_fb_file,
-            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
+            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (not a.camoufox) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
         )
 
     if a.check_proxy:
@@ -529,7 +536,6 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
 
     if a.create_account:
         base_dir = infer_project_root(a.accounts)
-        ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
         total = max(1, int(a.count or 1))
         prompter = ConsolePrompter()
         created = 0
@@ -538,6 +544,16 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             if not ok_proxy:
                 prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
                 proxy_ctrl = None
+        if a.camoufox:
+            relay_url = proxy_ctrl._relay.local_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+            ui = CamoufoxAsusAccountDriver(
+                signup_url=a.signup_url,
+                headless=a.headless,
+                proxy_server=relay_url,
+            )
+            prompter.print_line("[CAMOUFOX] Su dung %s%s" % (a.signup_url, f" (proxy={relay_url})" if relay_url else " (direct)"))
+        else:
+            ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
         try:
             consecutive_fails = 0
             def _on_form_err(reason: str) -> None:
@@ -548,11 +564,17 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                             proxy_ctrl.report_result(success=False)
                         proxy_ctrl.stop()
                         proxy_ctrl = None
-                    off_res = force_disable_wininet_proxy()
-                    prompter.print_line(
-                        "[PROXY] Phat hien loi proxy (ERR_PROXY_CONNECTION_FAILED) -> da TAT proxy (%s) & chuyen sang direct."
-                        % (off_res or "direct")
-                    )
+                    if not a.camoufox:
+                        off_res = force_disable_wininet_proxy()
+                        prompter.print_line(
+                            "[PROXY] Phat hien loi proxy (ERR_PROXY_CONNECTION_FAILED) -> da TAT proxy (%s) & chuyen sang direct."
+                            % (off_res or "direct")
+                        )
+                    else:
+                        if hasattr(ui, "close"):
+                            ui.close()
+                        ui.proxy_server = ""
+                        prompter.print_line("[PROXY] Camoufox loi proxy -> da TAT proxy & chuyen sang direct.")
                     return
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=False)
@@ -592,7 +614,9 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                 created += 1
                 if created < total:
                     pool.load()
-                    if ui.is_running():
+                    if a.camoufox:
+                        ui.logout_current_account()
+                    elif ui.is_running():
                         prompter.print_line("[MyASUS] Dong popup 'Remember ASUS ID' (neu co) & dang xuat de tao tai khoan tiep...")
                         ui.logout_current_account()
                         time.sleep(1.0)
@@ -600,6 +624,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                 prompter.print_line("\n[DONE] Da tao thanh cong %d/%d tai khoan." % (created, total))
             return 0
         finally:
+            if a.camoufox and hasattr(ui, "close"):
+                ui.close()
             if proxy_ctrl is not None:
                 proxy_ctrl.stop()
     return 0
