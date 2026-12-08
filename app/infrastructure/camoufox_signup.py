@@ -220,35 +220,43 @@ class CamoufoxAsusAccountDriver:
                 const st = getComputedStyle(el);
                 return st.visibility !== 'hidden' && st.display !== 'none';
               }};
-              const pickSelect = async (labelRe, valText, alreadyRe) => {{
-                const triggers = Array.from(document.querySelectorAll('.Select__input__3r4iT, [class*="Select__input"]'));
-                if (triggers.some(e => alreadyRe.test((e.textContent || '').trim()))) return true;
-                const trig = triggers.find(e => labelRe.test((e.textContent || '').trim()));
-                if (!trig) return false;
-                trig.click();
-                await sleep(220);
-                const container = trig.closest('[class*="Select__select"]') || (trig.parentElement && trig.parentElement.parentElement) || document;
-                const padded = valText.length === 1 ? ('0' + valText) : valText;
-                let item = Array.from(container.querySelectorAll('li, [role="option"]')).find(li => {{
-                  const t = (li.textContent || '').trim();
-                  return t === valText || t === padded;
-                }});
-                if (!item) {{
-                  item = Array.from(document.querySelectorAll('li, [role="option"]')).find(li => {{
-                    if (!isVis(li)) return false;
+              const pickSelect = async (labelRe, valText) => {{
+                for (let retry = 0; retry < 3; retry++) {{
+                  const triggers = Array.from(document.querySelectorAll('.Select__input__3r4iT, [class*="Select__input"]'));
+                  const trig = triggers.find(e => labelRe.test((e.textContent || '').trim()));
+                  if (!trig) return true;
+                  trig.scrollIntoView({{ block: 'center' }});
+                  trig.click();
+                  await sleep(320);
+                  const container = trig.closest('[class*="Select__select"]') || (trig.parentElement && trig.parentElement.parentElement) || document;
+                  const padded = valText.length === 1 ? ('0' + valText) : valText;
+                  let item = Array.from(container.querySelectorAll('li, [role="option"], [class*="Select__option"]')).find(li => {{
                     const t = (li.textContent || '').trim();
                     return t === valText || t === padded;
                   }});
+                  if (!item) {{
+                    item = Array.from(document.querySelectorAll('li, [role="option"], [class*="Select__option"]')).find(li => {{
+                      if (!isVis(li)) return false;
+                      const t = (li.textContent || '').trim();
+                      return t === valText || t === padded;
+                    }});
+                  }}
+                  if (item) {{
+                    item.scrollIntoView({{ block: 'nearest' }});
+                    item.click();
+                    await sleep(250);
+                    if (!labelRe.test((trig.textContent || '').trim())) return true;
+                  }}
+                  await sleep(220);
                 }}
-                if (!item) return false;
-                item.click();
-                await sleep(150);
-                return true;
+                return false;
               }};
 
-              const yOk = await pickSelect(/^(Năm|Year|年)$/i, '1995', /^(19\\d\\d|20[012]\\d)$/);
-              const mOk = await pickSelect(/^(Tháng|Month|月)$/i, '6', /^(0?[1-9]|1[0-2])$/);
-              const dOk = await pickSelect(/^(Ngày|Day|日)$/i, '15', /^(0?[1-9]|[12]\\d|3[01])$/);
+              const yOk = await pickSelect(/^(Năm|Year|年)$/i, '1995');
+              await sleep(200);
+              const mOk = await pickSelect(/^(Tháng|Month|月)$/i, '6');
+              await sleep(350);
+              const dOk = await pickSelect(/^(Ngày|Day|日)$/i, '15');
 
               // Fallback for native <select> elements if present
               if (!(yOk && mOk && dOk)) {{
