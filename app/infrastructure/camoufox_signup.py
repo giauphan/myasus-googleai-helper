@@ -188,17 +188,34 @@ class CamoufoxAsusAccountDriver:
         if not ready:
             return False, "Khong thay form #txtMail/#txtPassword1/#txtPassword2 tren trang signup"
 
-        time.sleep(0.4)
-        for sel, val in (("#txtMail", email_addr), ("#txtPassword1", password), ("#txtPassword2", password)):
-            try:
-                loc = page.locator(sel).first
-                loc.click(timeout=5000)
-                loc.fill(val, timeout=5000)
-                loc.dispatch_event("change")
-                loc.dispatch_event("blur")
-            except Exception as exc:
-                return False, f"Dien {sel} loi: {exc}"
-            time.sleep(0.18)
+        time.sleep(0.8)
+        for attempt in range(2):
+            for sel, val in (("#txtMail", email_addr), ("#txtPassword1", password), ("#txtPassword2", password)):
+                try:
+                    loc = page.locator(sel).first
+                    loc.scroll_into_view_if_needed(timeout=5000)
+                    loc.click(timeout=5000)
+                    loc.press("Control+a")
+                    loc.press("Backspace")
+                    loc.press_sequentially(val, delay=18, timeout=15000)
+                    page.keyboard.press("Tab")
+                    if (loc.input_value(timeout=3000) or "") != val:
+                        loc.fill(val, timeout=5000)
+                        loc.dispatch_event("input")
+                        loc.dispatch_event("change")
+                        loc.dispatch_event("blur")
+                except Exception as exc:
+                    return False, f"Dien {sel} loi: {exc}"
+                time.sleep(0.2)
+            time.sleep(0.5)
+            val_err = page.evaluate(
+                """() => {
+                  const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                  return /請輸入電子郵件|密碼不符合規範|兩次輸入不一致|ParameterIsRequired/i.test(t);
+                }"""
+            )
+            if not val_err:
+                break
 
         time.sleep(0.6)
         dup_found = page.evaluate(
