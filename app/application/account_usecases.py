@@ -107,10 +107,11 @@ def create_account_interactive(
                         on_form_error_cb(ui_detail or "form_error")
                     except Exception:
                         pass
+                recovered_cdp = False
                 try:
                     cdp_obj = getattr(ui, "cdp", None)
                     if cdp_obj is not None and hasattr(cdp_obj, "recover_error_page"):
-                        cdp_obj.recover_error_page()
+                        recovered_cdp = bool(cdp_obj.recover_error_page())
                 except Exception:
                     pass
                 if ui_active:
@@ -118,7 +119,7 @@ def create_account_interactive(
                         ui.logout_current_account()
                     except Exception:
                         pass
-                time.sleep(2.0)
+                time.sleep(3.0 if recovered_cdp else 2.0)
 
     if ui_prepared:
         prompter.print_line("\n[MyASUS] Da tu dien form dang ky (%s)." % (ui_detail or "OK"))

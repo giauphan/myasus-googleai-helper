@@ -1422,13 +1422,23 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
     $w = Open-SsoLoginScreen (Get-Win)
   }
   $lastSignUpClick = [DateTime]::MinValue
-  for ($k = 0; $k -lt 30; $k++) {
+  $deadline = (Get-Date).AddSeconds(22)
+  for ($k = 0; $k -lt 15; $k++) {
+    if ((Get-Date) -ge $deadline) { break }
     $aw = Find-ActiveSsoWindow 'txtPassword2'
     if ($aw) { $w = $aw }
     else {
       $awLogin = Find-ActiveSsoWindow 'txtMail'
       if ($awLogin) { $w = $awLogin }
       elseif (-not $w) { $w = Get-Win }
+    }
+    if ($w) {
+      $errTxt = (Names $w) -join ' | '
+      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection") {
+        Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
+        Log 'prepare_register: WebView2 error page detected -> fail fast'
+        return $false
+      }
     }
     $mailBox = Find-SsoField $w 'txtMail' '帳號|電子郵件|Email'
     $pw1Box = Find-SsoField $w 'txtPassword1' '^密碼$|Password'
@@ -2486,7 +2496,7 @@ class PowerShellMyAsusUiDriver:
             if cdp_res[0] and "submitted=false" in det and " err=" not in det:
                 rc_uia, acct_uia, det_uia = self._run_helper_cmd(
                     ["-prepareRegisterOnly"],
-                    timeout=55,
+                    timeout=25,
                     extra_env={
                         "MYASUS_TARGET_EMAIL": email_addr or "",
                         "MYASUS_TARGET_PASSWORD": password or "",
@@ -2499,7 +2509,7 @@ class PowerShellMyAsusUiDriver:
             return cdp_res
         rc, acct, detail = self._run_helper_cmd(
             ["-prepareRegisterOnly"],
-            timeout=55,
+            timeout=35,
             extra_env={
                 "MYASUS_TARGET_EMAIL": email_addr or "",
                 "MYASUS_TARGET_PASSWORD": password or "",

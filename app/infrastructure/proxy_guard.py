@@ -1089,8 +1089,13 @@ class ProxySessionController:
             bytes_rx=rx,
         )
 
-    def verify_exit_ip(self, target_url: str = "https://api.ipify.org?format=json", timeout: float = 12.0) -> Tuple[bool, str]:
-        """Probe exit IP through the local relay to verify end-to-end proxy connectivity."""
+    def verify_exit_ip(
+        self,
+        target_url: str = "https://api.ipify.org?format=json",
+        sso_url: str = "https://account.asus.com/",
+        timeout: float = 12.0,
+    ) -> Tuple[bool, str]:
+        """Probe exit IP and ASUS login/signup site through the local relay."""
         if not self._started:
             return False, "proxy relay not started"
         opener = urllib.request.build_opener(
@@ -1098,14 +1103,40 @@ class ProxySessionController:
         )
         try:
             with opener.open(target_url, timeout=timeout) as resp:
-                body = resp.read().decode("utf-8", "replace").strip()
-                return True, body
+                ip_body = resp.read().decode("utf-8", "replace").strip()
         except Exception as exc:
-            return False, str(exc)
+            return False, f"ip_check failed: {exc}"
+
+        if sso_url:
+            req = urllib.request.Request(
+                sso_url,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+                    )
+                },
+            )
+            try:
+                with opener.open(req, timeout=timeout) as sso_resp:
+                    status = int(getattr(sso_resp, "status", 200) or 200)
+                    html = sso_resp.read(32768).decode("utf-8", "replace")
+                if status >= 400:
+                    return False, f"asus_sso HTTP {status} ({ip_body})"
+                low = html.lower()
+                if "just a moment..." in low or "access denied" in low:
+                    return False, f"asus_sso blocked ({ip_body})"
+                if "asus" not in low and "txtmail" not in low and "loginform" not in low:
+                    return False, f"asus_sso unexpected body ({ip_body})"
+                return True, f"{ip_body} | asus_sso=HTTP {status}"
+            except Exception as exc:
+                return False, f"asus_sso failed ({ip_body}): {exc}"
+        return True, ip_body
 
     def start_and_verify(self, *, max_attempts: Optional[int] = None) -> Tuple[bool, str]:
-        """Start proxy session and verify exit IP before running; rotate on dead proxy up to max_attempts."""
+        """Start proxy session and verify exit IP + ASUS SSO reachability; rotate on dead proxy, or stop (none) if all fail."""
         if not self.start():
+            self._log("[PROXY] Khong lay duoc proxy nao -> tat proxy (none), chay direct.")
             return False, "khong lay duoc proxy nao"
         eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(3, len(self.countries))
         last_err = "unknown"
@@ -1121,6 +1152,7 @@ class ProxySessionController:
                 if not self.rotate(reason=f"preflight_fail:{attempt}"):
                     break
         self.stop()
+        self._log("[PROXY] Tat ca proxy deu loi -> tat proxy (none), chay direct.")
         return False, last_err
 
     def stop(self) -> None:

@@ -376,8 +376,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     if proxy_ctrl is not None and not a.dry_run:
         ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
         if not ok_proxy:
-            logger.log(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
-            return 1
+            logger.log(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
+            proxy_ctrl = None
 
     if redis_coord is not None and not a.dry_run:
         redis_coord.connect()

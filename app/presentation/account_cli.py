@@ -465,8 +465,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         if proxy_ctrl is not None:
             ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
             if not ok_proxy:
-                print(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
-                return 1
+                print(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
+                proxy_ctrl = None
         try:
             rc_prod = _run_product_action(
                 base_dir=base_dir,
@@ -531,10 +531,15 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         if proxy_ctrl is not None:
             ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
             if not ok_proxy:
-                prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
-                return 1
+                prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
+                proxy_ctrl = None
         try:
             consecutive_fails = 0
+            def _on_form_err(reason: str) -> None:
+                if proxy_ctrl is not None and proxy_ctrl.active:
+                    proxy_ctrl.report_result(success=False)
+                    proxy_ctrl.rotate(reason=f"form_err:{reason}")
+
             while created < total:
                 idx = created
                 if (idx > 0 or consecutive_fails > 0) and proxy_ctrl is not None and proxy_ctrl.active:
@@ -552,7 +557,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     custom_password=a.password,
                     auto_confirm=True,
                     on_form_error_cb=(
-                        (lambda reason: proxy_ctrl.rotate(reason=f"form_err:{reason}"))
+                        _on_form_err
                         if (proxy_ctrl is not None and proxy_ctrl.active)
                         else None
                     ),
