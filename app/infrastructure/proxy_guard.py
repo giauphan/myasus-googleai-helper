@@ -1103,6 +1103,26 @@ class ProxySessionController:
         except Exception as exc:
             return False, str(exc)
 
+    def start_and_verify(self, *, max_attempts: Optional[int] = None) -> Tuple[bool, str]:
+        """Start proxy session and verify exit IP before running; rotate on dead proxy up to max_attempts."""
+        if not self.start():
+            return False, "khong lay duoc proxy nao"
+        eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(3, len(self.countries))
+        last_err = "unknown"
+        for attempt in range(1, eff_attempts + 1):
+            ok_ip, ip_res = self.verify_exit_ip()
+            if ok_ip:
+                self._log("[PROXY] Pre-flight check PASS (attempt %d/%d): %s" % (attempt, eff_attempts, ip_res))
+                return True, ip_res
+            last_err = ip_res or "verify failed"
+            self.report_result(success=False)
+            self._log("[PROXY] Pre-flight check FAIL (attempt %d/%d): %s" % (attempt, eff_attempts, last_err))
+            if attempt < eff_attempts:
+                if not self.rotate(reason=f"preflight_fail:{attempt}"):
+                    break
+        self.stop()
+        return False, last_err
+
     def stop(self) -> None:
         if self._started:
             self._win_proxy.restore()

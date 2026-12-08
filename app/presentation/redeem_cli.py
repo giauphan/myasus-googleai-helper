@@ -374,9 +374,10 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         ui.has_competing_injector()
 
     if proxy_ctrl is not None and not a.dry_run:
-        if proxy_ctrl.start():
-            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
-            logger.log("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
+        ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+        if not ok_proxy:
+            logger.log(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
+            return 1
 
     if redis_coord is not None and not a.dry_run:
         redis_coord.connect()

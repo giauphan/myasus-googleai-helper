@@ -462,9 +462,11 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
 
     pool = JsonAccountStore(a.accounts, default_max_devices=a.max_devices)
     if a.list_products or a.delete_product or a.delete_all_products:
-        if proxy_ctrl is not None and proxy_ctrl.start():
-            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
-            print(f"[PROXY] Exit IP check: {'OK' if ok_ip else 'WARN'} ({ip_res})")
+        if proxy_ctrl is not None:
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+            if not ok_proxy:
+                print(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
+                return 1
         try:
             rc_prod = _run_product_action(
                 base_dir=base_dir,
@@ -526,9 +528,11 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         total = max(1, int(a.count or 1))
         prompter = ConsolePrompter()
         created = 0
-        if proxy_ctrl is not None and proxy_ctrl.start():
-            ok_ip, ip_res = proxy_ctrl.verify_exit_ip()
-            prompter.print_line("[PROXY] Exit IP check: %s (%s)" % ("OK" if ok_ip else "WARN", ip_res))
+        if proxy_ctrl is not None:
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+            if not ok_proxy:
+                prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> dung chay! (Dung --no-proxy neu muon chay direct)")
+                return 1
         try:
             consecutive_fails = 0
             while created < total:
