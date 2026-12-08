@@ -2,6 +2,7 @@
 """Camoufox browser adapter for creating ASUS accounts on account.asus.com/vn/signup.aspx."""
 
 import json
+import sys
 import time
 from typing import Optional, Tuple
 
@@ -49,12 +50,24 @@ class CamoufoxAsusAccountDriver:
             ) from exc
 
         kwargs = {"headless": self.headless}
+        if sys.platform == "win32":
+            kwargs["os"] = "windows"
         if self.proxy_server:
             kwargs["proxy"] = {"server": self.proxy_server}
 
         try:
             self._cm = Camoufox(**kwargs)
             self._browser = self._cm.__enter__()
+        except TypeError:
+            # Fallback if installed camoufox version rejects os=...
+            kwargs.pop("os", None)
+            try:
+                self._cm = Camoufox(**kwargs)
+                self._browser = self._cm.__enter__()
+            except Exception as exc:
+                self._cm = None
+                self._browser = None
+                raise RuntimeError(f"Khong khoi dong duoc Camoufox: {exc}") from exc
         except Exception as exc:
             self._cm = None
             self._browser = None
@@ -342,24 +355,62 @@ class CamoufoxAsusAccountDriver:
             except Exception:
                 clicked = False
 
-        time.sleep(1.2)
-        post = page.evaluate(
-            """() => {
-              const t = (document.body && document.body.innerText) ? document.body.innerText : '';
-              const dup = /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(t);
-              const pw2 = document.querySelector('#txtPassword2');
-              const stillSignup = !!(pw2 && pw2.getBoundingClientRect().width > 1 && getComputedStyle(pw2).display !== 'none');
-              return { dup, stillSignup };
-            }"""
-        )
-        if isinstance(post, dict) and post.get("dup"):
-            return False, "EMAIL_EXISTS"
-        submitted = not bool(post.get("stillSignup")) if isinstance(post, dict) else False
+        # Poll up to 5s for ASUS SPA transition or visible error/reCAPTCHA
+        post = {}
+        js_clicked_fallback = False
+        for tick in range(10):
+            time.sleep(0.5)
+            post = page.evaluate(
+                """() => {
+                  const isVis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 1 && r.height > 1 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                  };
+                  const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                  const dup = /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(t);
+                  const stillSignup = isVis(document.querySelector('#txtPassword2'));
+                  const errs = [];
+                  for (const n of Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="alert"], #pnlMsg'))) {
+                    if (!isVis(n)) continue;
+                    const txt = (n.textContent || '').trim();
+                    if (txt && txt.length <= 160 && /error|required|invalid|captcha|ParameterIsRequired|必填|錯誤|驗證|lỗi|bắt buộc/i.test(txt)) {
+                      errs.push(txt);
+                    }
+                  }
+                  const hasCaptcha = Array.from(document.querySelectorAll('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA" i], .g-recaptcha')).some(isVis);
+                  return { dup, stillSignup, err: errs[0] || '', hasCaptcha };
+                }"""
+            ) or {}
+            if post.get("dup"):
+                return False, "EMAIL_EXISTS"
+            if not post.get("stillSignup"):
+                break
+            if tick == 3 and res.get("btnReady") and not js_clicked_fallback:
+                js_clicked_fallback = True
+                try:
+                    page.evaluate(
+                        """() => {
+                          const all = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]'));
+                          const b = all.find(e => /^(Đăng ký|Đăng ký ngay|Tạo tài khoản|Tham gia|Sign [Uu]p|Register|Create account|Join|Submit|加入帳號|加入账号|註冊)$/i.test((e.textContent || e.value || '').trim()))
+                            || all.find(e => /ButtonBlue|btnSubmit|submit|signup/i.test((e.id || '') + ' ' + (e.className || '')));
+                          if (b) b.click();
+                        }"""
+                    )
+                except Exception:
+                    pass
+        submitted = not bool(post.get("stillSignup"))
+        extra = []
+        if post.get("hasCaptcha"):
+            extra.append("captcha=true")
+        if post.get("err"):
+            extra.append("err=" + str(post.get("err"))[:80])
         detail = (
             f"camoufox bday={str(bool(res.get('bdayOk'))).lower()} "
             f"agree={str(bool(res.get('agOk'))).lower()} "
             f"clicked={str(clicked).lower()} "
             f"submitted={str(submitted).lower()}"
+            + ((" " + " ".join(extra)) if extra else "")
         )
         return True, detail
 
