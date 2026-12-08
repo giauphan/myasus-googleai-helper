@@ -17,8 +17,6 @@ __pycache__/
 *.pyc
 .env
 config/.env
-settings.yml
-config/settings.yml
 build/
 dist/
 *.spec

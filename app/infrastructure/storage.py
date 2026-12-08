@@ -628,108 +628,11 @@ def load_dotenv(path: str) -> int:
     return loaded
 
 
-def _parse_yaml_scalar(val: str):
-    s = val.strip()
-    if not s:
-        return ""
-    if (s[0] == s[-1] == '"') or (s[0] == s[-1] == "'"):
-        return s[1:-1]
-    low = s.lower()
-    if low == "true":
-        return True
-    if low == "false":
-        return False
-    if low in ("null", "none", "~"):
-        return None
-    if re.fullmatch(r"-?\d+", s):
-        return int(s)
-    if re.fullmatch(r"-?\d+\.\d+", s):
-        return float(s)
-    return s
-
-
-def load_simple_yaml(path: str) -> dict:
-    """Parse a 2-level settings.yml using Python stdlib only (no PyYAML required)."""
-    if not path or not os.path.isfile(path):
-        return {}
-    root: dict = {}
-    cur_section = None
-    with open(path, "r", encoding="utf-8-sig") as f:
-        for raw in f:
-            stripped = raw.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(raw) - len(raw.lstrip(" "))
-            # Strip inline comments only outside quotes
-            if "#" in stripped and not (stripped[0] in ('"', "'")):
-                in_q = None
-                cut = None
-                for idx, ch in enumerate(stripped):
-                    if ch in ('"', "'") and (idx == 0 or stripped[idx - 1] != "\\"):
-                        in_q = None if in_q == ch else (ch if in_q is None else in_q)
-                    elif ch == "#" and in_q is None and idx > 0 and stripped[idx - 1].isspace():
-                        cut = idx
-                        break
-                if cut is not None:
-                    stripped = stripped[:cut].rstrip()
-            if ":" not in stripped:
-                continue
-            k, v = stripped.split(":", 1)
-            key = k.strip()
-            val_s = v.strip()
-            if indent == 0:
-                if val_s == "":
-                    cur_section = {}
-                    root[key] = cur_section
-                else:
-                    cur_section = None
-                    root[key] = _parse_yaml_scalar(val_s)
-            elif cur_section is not None:
-                cur_section[key] = _parse_yaml_scalar(val_s)
-    return root
-
-
 def load_otp_config(path: str) -> OtpConfig:
-    raw: dict = {}
-    if path and os.path.exists(path):
-        with open(path, encoding="utf-8") as f:
-            raw = json.load(f)
-    cfg_dir = os.path.dirname(os.path.abspath(path)) if path else os.getcwd()
-    proj_root = infer_project_root(cfg_dir)
-    yml_candidates = []
-    for cand in (
-        os.path.join(proj_root, "config", "settings.yml"),
-        os.path.join(cfg_dir, "settings.yml"),
-        os.path.join(proj_root, "settings.yml"),
-    ):
-        if cand not in yml_candidates:
-            yml_candidates.append(cand)
-    yml_path = next((c for c in yml_candidates if os.path.isfile(c)), "")
-    if yml_path:
-        y = load_simple_yaml(yml_path)
-        imap_y = y.get("imap") if isinstance(y.get("imap"), dict) else {}
-        for k_src, k_dst in (
-            ("host", "imap_host"),
-            ("port", "imap_port"),
-            ("gmail_user", "gmail_user"),
-            ("gmail_app_password", "gmail_app_password"),
-            ("email_domain", "email_domain"),
-            ("email_prefix", "email_prefix"),
-            ("default_account_password", "default_account_password"),
-            ("max_devices_per_account", "max_devices_per_account"),
-            ("otp_timeout_sec", "otp_timeout_sec"),
-            ("otp_poll_interval_sec", "otp_poll_interval_sec"),
-        ):
-            if k_src in imap_y and imap_y[k_src] not in ("", None):
-                raw[k_dst] = imap_y[k_src]
-        for top_k in ("imap_host", "imap_port", "gmail_user", "gmail_app_password", "email_domain", "email_prefix", "default_account_password", "max_devices_per_account", "otp_timeout_sec", "otp_poll_interval_sec"):
-            if top_k in y and y[top_k] not in ("", None):
-                raw[top_k] = y[top_k]
-        for sec in ("proxy", "redis"):
-            if isinstance(y.get(sec), dict):
-                merged_sec = dict(raw.get(sec) or {})
-                merged_sec.update(y[sec])
-                raw[sec] = merged_sec
+    if not path or not os.path.exists(path):
+        return OtpConfig()
+    with open(path, encoding="utf-8") as f:
+        raw = json.load(f)
     p_raw = raw.get("proxy") if isinstance(raw.get("proxy"), dict) else {}
     proxy_cfg = ProxyConfig(
         enabled=bool(p_raw.get("enabled", False)),
