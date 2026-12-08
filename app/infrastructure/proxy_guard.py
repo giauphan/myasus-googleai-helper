@@ -813,7 +813,7 @@ class LocalAuthProxyRelay:
 
 
 def cleanup_stale_local_wininet_proxy() -> Optional[str]:
-    """If WinINET ProxyEnable=1 points to a dead 127.0.0.1:<port> relay, disable it and return the stale server."""
+    """If WinINET ProxyEnable=1 (or DefaultConnectionSettings) points to a dead 127.0.0.1:<port> relay, disable it."""
     if sys.platform != "win32":
         return None
     try:
@@ -821,43 +821,60 @@ def cleanup_stale_local_wininet_proxy() -> Optional[str]:
     except Exception:
         return None
     reg_path = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+    cleaned: Optional[str] = None
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as key:
             try:
                 enabled = int(winreg.QueryValueEx(key, "ProxyEnable")[0])
             except FileNotFoundError:
                 enabled = 0
-            if enabled != 1:
-                return None
             try:
                 server = str(winreg.QueryValueEx(key, "ProxyServer")[0] or "").strip()
             except FileNotFoundError:
                 server = ""
-            low = server.lower()
-            if not (low.startswith("127.0.0.1:") or low.startswith("localhost:")):
-                return None
-            try:
-                port = int(server.split(":", 1)[1].split(";", 1)[0].strip())
-            except Exception:
-                port = 0
-            if port > 0:
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-                        return None  # Live local relay is still running
-                except OSError:
-                    pass
-            winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
-            try:
-                winreg.DeleteValue(key, "ProxyServer")
-            except FileNotFoundError:
-                pass
+            m_local = re.search(r"(?:^|[;=])(?:127\.0\.0\.1|localhost):(\d+)", server, re.IGNORECASE)
+            if enabled == 1 and m_local:
+                port = int(m_local.group(1))
+                alive = False
+                if port > 0:
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=0.25):
+                            alive = True
+                    except OSError:
+                        alive = False
+                if not alive:
+                    winreg.SetValueEx(key, "ProxyEnable", 0, winreg.REG_DWORD, 0)
+                    try:
+                        winreg.DeleteValue(key, "ProxyServer")
+                    except FileNotFoundError:
+                        pass
+                    cleaned = server or f"127.0.0.1:{port}"
+
+        # Also clear stale manual-proxy bit (0x02) in Connections\DefaultConnectionSettings if it references 127.0.0.1/localhost
         try:
-            wininet = ctypes.windll.wininet
-            wininet.InternetSetOptionW(0, 39, 0, 0)
-            wininet.InternetSetOptionW(0, 37, 0, 0)
+            conn_path = reg_path + r"\Connections"
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, conn_path, 0, winreg.KEY_READ | winreg.KEY_WRITE) as ckey:
+                raw_val, vtype = winreg.QueryValueEx(ckey, "DefaultConnectionSettings")
+                if isinstance(raw_val, (bytes, bytearray)) and len(raw_val) > 8:
+                    buf = bytearray(raw_val)
+                    if (buf[8] & 0x02) and (b"127.0.0.1" in buf or b"localhost" in buf):
+                        # Only clear if we just cleaned or ProxyEnable is 0
+                        if cleaned or enabled != 1:
+                            buf[8] &= ~0x02
+                            winreg.SetValueEx(ckey, "DefaultConnectionSettings", 0, vtype, bytes(buf))
+                            if not cleaned:
+                                cleaned = "DefaultConnectionSettings(127.0.0.1)"
         except Exception:
             pass
-        return server or "127.0.0.1"
+
+        if cleaned:
+            try:
+                wininet = ctypes.windll.wininet
+                wininet.InternetSetOptionW(0, 39, 0, 0)
+                wininet.InternetSetOptionW(0, 37, 0, 0)
+            except Exception:
+                pass
+        return cleaned
     except Exception:
         return None
 

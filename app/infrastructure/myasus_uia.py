@@ -1422,7 +1422,8 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
     $w = Open-SsoLoginScreen (Get-Win)
   }
   $lastSignUpClick = [DateTime]::MinValue
-  $deadline = (Get-Date).AddSeconds(22)
+  $triedErrReload = $false
+  $deadline = (Get-Date).AddSeconds(26)
   for ($k = 0; $k -lt 15; $k++) {
     if ((Get-Date) -ge $deadline) { break }
     $aw = Find-ActiveSsoWindow 'txtPassword2'
@@ -1435,6 +1436,23 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
     if ($w) {
       $errTxt = (Names $w) -join ' | '
       if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection") {
+        if (-not $triedErrReload) {
+          $triedErrReload = $true
+          Log 'prepare_register: WebView2 error page detected -> reloading User Center / SSO view...'
+          $homeTab = By-Name $w '^首頁$|^Home$'
+          $ucTab = By-Name $w '使用者中心|User Center'
+          if ($homeTab -and $ucTab) {
+            try { $homeTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Hit $homeTab }
+            Start-Sleep -Milliseconds 700
+            try { $ucTab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Hit $ucTab }
+            Start-Sleep -Milliseconds 1800
+          } else {
+            try { Focus-Win $w; Send-KeysSafe ('{F5}') } catch {}
+            Start-Sleep -Milliseconds 1800
+          }
+          $w = Open-SsoLoginScreen (Get-Win)
+          continue
+        }
         Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
         Log 'prepare_register: WebView2 error page detected -> fail fast'
         return $false
