@@ -2,6 +2,7 @@
 """Gmail IMAP OTP client, Windows clipboard adapter, and console prompter."""
 
 import imaplib
+import socket
 import subprocess
 import sys
 import time
@@ -76,6 +77,43 @@ class ConsolePrompter:
         print(text, flush=True)
 
 
+class _IPv4FirstIMAP4_SSL(imaplib.IMAP4_SSL):
+    """IMAP4_SSL that prefers IPv4 addresses before IPv6 so blackholed IPv6 does not hang 21s+."""
+
+    def _create_socket(self, timeout):
+        eff_timeout = 12.0 if timeout is None else timeout
+        sock = None
+        last_err = None
+        for family in (socket.AF_INET, socket.AF_UNSPEC):
+            try:
+                infos = socket.getaddrinfo(self.host, self.port, family, socket.SOCK_STREAM)
+            except OSError as exc:
+                last_err = exc
+                continue
+            for af, socktype, proto, _, sa in infos:
+                s = None
+                try:
+                    s = socket.socket(af, socktype, proto)
+                    s.settimeout(eff_timeout)
+                    s.connect(sa)
+                    sock = s
+                    break
+                except OSError as exc:
+                    last_err = exc
+                    if s is not None:
+                        try:
+                            s.close()
+                        except Exception:
+                            pass
+            if sock is not None:
+                break
+        if sock is None:
+            if last_err is not None:
+                raise last_err
+            raise OSError("Cannot resolve IMAP host")
+        return self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+
+
 class GmailImapOtpProvider:
     """Polls Gmail via IMAP over SSL (imap.gmail.com:993) to retrieve ASUS verification OTPs."""
 
@@ -101,10 +139,19 @@ class GmailImapOtpProvider:
             imap_port=cfg.imap_port,
         )
 
-    def _connect(self):
-        conn = imaplib.IMAP4_SSL(self.imap_host, self.imap_port)
-        conn.login(self.gmail_user, self.app_password)
-        return conn
+    def _connect(self, timeout: float = 12.0, retries: int = 2):
+        last_err = None
+        for attempt in range(max(1, int(retries))):
+            try:
+                conn = _IPv4FirstIMAP4_SSL(self.imap_host, self.imap_port, timeout=timeout)
+                conn.login(self.gmail_user, self.app_password)
+                return conn
+            except (OSError, TimeoutError, imaplib.IMAP4.abort) as exc:
+                last_err = exc
+                if attempt + 1 < retries:
+                    time.sleep(1.0)
+        assert last_err is not None
+        raise last_err
 
     def test_connection(self) -> int:
         conn = self._connect()
@@ -133,7 +180,11 @@ class GmailImapOtpProvider:
             return 0
 
     def snapshot_cursor(self) -> int:
-        conn = self._connect()
+        try:
+            conn = self._connect()
+        except Exception as exc:
+            print("[IMAP] Warn: khong ket noi duoc IMAP de snapshot (%s) -> dung baseline=0" % exc, flush=True)
+            return 0
         try:
             inbox_uid = self._max_uid_in_folder(conn, "INBOX")
             self._spam_cursor = self._max_uid_in_folder(conn, '"[Gmail]/Spam"')
@@ -177,6 +228,7 @@ class GmailImapOtpProvider:
         deadline = time.time() + max(10.0, float(timeout_sec))
         seen_uids = set()
 
+        last_warn_ts = 0.0
         while time.time() < deadline:
             conn = None
             try:
@@ -189,6 +241,11 @@ class GmailImapOtpProvider:
                 code, subj, to_hdr = self._scan_folder_for_otp(conn, '"[Gmail]/Spam"', spam_baseline, seen_uids, target_to)
                 if code:
                     return code, subj, to_hdr
+            except Exception as exc:
+                now = time.time()
+                if now - last_warn_ts >= 15.0:
+                    print("[IMAP] Tam thoi mat ket noi (%s) -> thu lai..." % exc, flush=True)
+                    last_warn_ts = now
             finally:
                 if conn is not None:
                     try:
