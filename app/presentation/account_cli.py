@@ -14,6 +14,7 @@ from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_
 from app.infrastructure.camoufox_signup import (
     CamoufoxAsusAccountDriver,
     DEFAULT_ASUS_SIGNUP_URL,
+    TW_ASUS_SIGNUP_URL,
 )
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
@@ -401,7 +402,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--to", default="", help="Loc OTP gui den dia chi email cu the (alias)")
     ap.add_argument("--create-account", action="store_true", help="Tao tai khoan ASUS moi (ho tro OTP + dung cho reCAPTCHA)")
     ap.add_argument("--camoufox", action="store_true", help="Dung trinh duyet Camoufox mo https://account.asus.com/vn/signup.aspx de tao tai khoan (khong can MyASUS UI)")
-    ap.add_argument("--signup-url", default=DEFAULT_ASUS_SIGNUP_URL, help="URL trang dang ky ASUS cho --camoufox (mac dinh: %s)" % DEFAULT_ASUS_SIGNUP_URL)
+    ap.add_argument("--tw", action="store_true", help="Dung trang dang ky ASUS Taiwan (https://account.asus.com/tw/signup.aspx) cho --camoufox")
+    ap.add_argument("--signup-url", default="", help="URL trang dang ky ASUS cho --camoufox (mac dinh: %s)" % DEFAULT_ASUS_SIGNUP_URL)
     ap.add_argument("--headless", action="store_true", help="Chay Camoufox o che do an (khong khuyen nghi neu can bam reCAPTCHA)")
     ap.add_argument("--count", type=int, default=1, help="So tai khoan ASUS can tao lien tiep khi dung --create-account (mac dinh 1)")
     ap.add_argument("--add", default="", help="Them thu cong mot tai khoan ASUS co san vao pool (email)")
@@ -545,13 +547,14 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                 prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
                 proxy_ctrl = None
         if a.camoufox:
+            eff_signup_url = (a.signup_url or "").strip() or (TW_ASUS_SIGNUP_URL if a.tw else DEFAULT_ASUS_SIGNUP_URL)
             relay_url = proxy_ctrl._relay.local_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
             ui = CamoufoxAsusAccountDriver(
-                signup_url=a.signup_url,
+                signup_url=eff_signup_url,
                 headless=a.headless,
                 proxy_server=relay_url,
             )
-            prompter.print_line("[CAMOUFOX] Su dung %s%s" % (a.signup_url, f" (proxy={relay_url})" if relay_url else " (direct)"))
+            prompter.print_line("[CAMOUFOX] Su dung %s%s" % (eff_signup_url, f" (proxy={relay_url})" if relay_url else " (direct)"))
         else:
             ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
         try:

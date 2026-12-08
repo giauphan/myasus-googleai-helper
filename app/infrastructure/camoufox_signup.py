@@ -7,6 +7,7 @@ from typing import Optional, Tuple
 
 
 DEFAULT_ASUS_SIGNUP_URL = "https://account.asus.com/vn/signup.aspx"
+TW_ASUS_SIGNUP_URL = "https://account.asus.com/tw/signup.aspx"
 
 
 class CamoufoxAsusAccountDriver:
@@ -259,37 +260,108 @@ class CamoufoxAsusAccountDriver:
                 return !!el.checked;
               }};
               let agOk = ensureCb(document.querySelector('#option'));
-              ensureCb(document.querySelector('#option1'));
+              await sleep(100);
+              const o1 = ensureCb(document.querySelector('#option1'));
+              const o2 = ensureCb(document.querySelector('#option2'));
+              agOk = agOk || (o1 && o2);
               if (!agOk) {{
                 const cbs = Array.from(document.querySelectorAll('input[type="checkbox"]')).filter(isVis);
                 if (cbs.length) agOk = ensureCb(cbs[0]);
               }}
-              await sleep(200);
+              await sleep(250);
 
-              const btns = Array.from(document.querySelectorAll('button, input[type="submit"], a[role="button"]')).filter(isVis);
-              const subBtn = btns.find(b => /^(Đăng ký|Tạo tài khoản|Tham gia|Sign up|Register|Join|Submit|加入帳號)$/i.test((b.textContent || b.value || '').trim()))
-                || btns.find(b => /btnSubmit|submit|signup/i.test((b.id || '') + ' ' + (b.className || '')));
-              let clicked = false;
-              if (subBtn && !subBtn.disabled) {{
+              const isBtnEnabled = (el) => {{
+                if (!el || el.disabled) return false;
+                if (el.hasAttribute('inert') || el.getAttribute('aria-disabled') === 'true') return false;
+                if (/disabled/i.test(el.className || '')) return false;
+                return true;
+              }};
+              const findSubmit = () => {{
+                const all = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                return all.find(b => /^(Đăng ký|Đăng ký ngay|Tạo tài khoản|Tham gia|Sign [Uu]p|Register|Create account|Join|Submit|加入帳號|加入账号|註冊)$/i.test((b.textContent || b.value || '').trim()))
+                  || all.find(b => /ButtonBlue|btnSubmit|submit|signup/i.test((b.id || '') + ' ' + (b.className || '')));
+              }};
+
+              let subBtn = findSubmit();
+              for (let w = 0; w < 20; w++) {{
+                const bt = (document.body && document.body.innerText) ? document.body.innerText : '';
+                if (/此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(bt)) {{
+                  return {{ ok: false, detail: 'EMAIL_EXISTS' }};
+                }}
+                subBtn = findSubmit();
+                if (subBtn && isBtnEnabled(subBtn)) break;
+                await sleep(250);
+              }}
+
+              let btnX = 0, btnY = 0;
+              const btnReady = !!(subBtn && isBtnEnabled(subBtn));
+              if (subBtn) {{
                 subBtn.scrollIntoView({{ block: 'center' }});
-                subBtn.click();
-                clicked = true;
+                await sleep(180);
+                const r = subBtn.getBoundingClientRect();
+                if (r.width > 4 && r.height > 4) {{
+                  btnX = Math.round(r.left + r.width / 2);
+                  btnY = Math.round(r.top + r.height / 2);
+                }}
               }}
-              await sleep(900);
-              const bodyAfter = (document.body && document.body.innerText) ? document.body.innerText : '';
-              if (/此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(bodyAfter)) {{
-                return {{ ok: false, detail: 'EMAIL_EXISTS' }};
-              }}
-              const stillSignup = isVis(document.querySelector('#txtPassword2'));
               return {{
                 ok: true,
-                detail: 'camoufox bday=' + (yOk && mOk && dOk) + ' agree=' + agOk + ' clicked=' + clicked + ' submitted=' + (!stillSignup)
+                bdayOk: !!(yOk && mOk && dOk),
+                agOk: !!agOk,
+                btnReady,
+                btnX,
+                btnY,
               }};
             }}"""
         )
         if not isinstance(res, dict) or not res.get("ok"):
             return False, str((res or {}).get("detail") or "camoufox fill failed")
-        return True, str(res.get("detail") or "OK")
+
+        clicked = False
+        btn_x = int(res.get("btnX") or 0)
+        btn_y = int(res.get("btnY") or 0)
+        if res.get("btnReady") and btn_x > 0 and btn_y > 0:
+            try:
+                page.mouse.click(btn_x, btn_y)
+                clicked = True
+            except Exception:
+                clicked = False
+        if not clicked and res.get("btnReady"):
+            try:
+                clicked = bool(
+                    page.evaluate(
+                        """() => {
+                          const all = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]'));
+                          const b = all.find(e => /^(Đăng ký|Đăng ký ngay|Tạo tài khoản|Tham gia|Sign [Uu]p|Register|Create account|Join|Submit|加入帳號|加入账号|註冊)$/i.test((e.textContent || e.value || '').trim()))
+                            || all.find(e => /ButtonBlue|btnSubmit|submit|signup/i.test((e.id || '') + ' ' + (e.className || '')));
+                          if (b) { b.click(); return true; }
+                          return false;
+                        }"""
+                    )
+                )
+            except Exception:
+                clicked = False
+
+        time.sleep(1.2)
+        post = page.evaluate(
+            """() => {
+              const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+              const dup = /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(t);
+              const pw2 = document.querySelector('#txtPassword2');
+              const stillSignup = !!(pw2 && pw2.getBoundingClientRect().width > 1 && getComputedStyle(pw2).display !== 'none');
+              return { dup, stillSignup };
+            }"""
+        )
+        if isinstance(post, dict) and post.get("dup"):
+            return False, "EMAIL_EXISTS"
+        submitted = not bool(post.get("stillSignup")) if isinstance(post, dict) else False
+        detail = (
+            f"camoufox bday={str(bool(res.get('bdayOk'))).lower()} "
+            f"agree={str(bool(res.get('agOk'))).lower()} "
+            f"clicked={str(clicked).lower()} "
+            f"submitted={str(submitted).lower()}"
+        )
+        return True, detail
 
     def fill_otp_code(self, code: str) -> bool:
         if not self.is_running() or not code:
