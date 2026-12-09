@@ -7,7 +7,7 @@ import re
 import sys
 import time
 
-from app.application.account_usecases import AccountSwitcher, create_account_interactive
+from app.application.account_usecases import AccountSwitcher
 from app.application.redeem_usecases import RedeemBatchService
 from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus, MIN_CLAIM_OFFER_RETRIES
 from app.domain.policies import resolve_model_sub
@@ -113,22 +113,6 @@ def build_redeem_service(
         except Exception:
             login_otp_client = None
 
-    def _create_account_cb():
-        cfg = load_otp_config(gmail_config)
-        if not cfg.gmail_user or not cfg.gmail_app_password:
-            return 1
-        otp_client = GmailImapOtpProvider.from_config(cfg)
-        return create_account_interactive(
-            cfg=cfg,
-            otp_client=otp_client,
-            account_store=account_store,
-            clipboard=clipboard,
-            prompter=prompter,
-            ui=ui,
-            max_devices=max_per_account,
-            auto_confirm=True,
-        )
-
     switcher = AccountSwitcher(
         state_store=state_store,
         account_store=account_store,
@@ -136,7 +120,7 @@ def build_redeem_service(
         clipboard=clipboard,
         logger=logger,
         prompter=prompter,
-        create_account_cb=_create_account_cb if has_otp_cfg else None,
+        create_account_cb=None,
         otp_client=login_otp_client,
         otp_timeout_sec=otp_cfg.otp_timeout_sec,
         otp_poll_interval_sec=otp_cfg.otp_poll_interval_sec,
