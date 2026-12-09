@@ -187,7 +187,7 @@ if ($pyArch -ne '64bit') {
 }
 
 # 3. Virtualenv + pip dependencies
-Step "3/6 Checking Python packages (requests, cryptography)"
+Step "3/6 Checking Python packages (requirements.txt: requests, cryptography, camoufox)"
 $targetPy = $pyExe
 if ($CreateVenv) {
     if (-not (Test-Path (Join-Path $VenvDir 'Scripts\python.exe'))) {
@@ -208,16 +208,21 @@ if ($CreateVenv) {
     }
 }
 
-$pkgOk = (Invoke-Native { & $targetPy -c "import requests, cryptography" 2>$null }) -eq 0
+$pkgOk = (Invoke-Native { & $targetPy -c "import requests, cryptography, camoufox" 2>$null }) -eq 0
 
 if ($pkgOk) {
-    $vers = (& $targetPy -c "import requests, cryptography; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}')").Trim()
-    Ok "Packages already installed ($vers)"
+    $vers = (& $targetPy -c "import requests, cryptography, camoufox; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}, camoufox=OK')").Trim()
+    Ok "All packages already installed ($vers)"
 } elseif ($CheckOnly) {
-    Fail "Missing Python packages (requests, cryptography). Run setup without -CheckOnly to install."
-    exit 1
+    $baseOk = (Invoke-Native { & $targetPy -c "import requests, cryptography" 2>$null }) -eq 0
+    if ($baseOk) {
+        Warn "Base packages installed, but 'camoufox' is missing. Run setup without -CheckOnly to install from requirements.txt."
+    } else {
+        Fail "Missing Python packages from requirements.txt. Run setup without -CheckOnly to install."
+        exit 1
+    }
 } else {
-    Write-Host "  Installing Python packages..."
+    Write-Host "  Installing Python packages from requirements.txt..."
     $pipUp = Invoke-Native { & $targetPy -m pip install --upgrade pip }
     if ($pipUp -ne 0) {
         Warn "pip self-upgrade exited with $pipUp; continuing with requirement install..."
@@ -225,14 +230,27 @@ if ($pkgOk) {
     if ($ReqFile) {
         $pipExit = Invoke-Native { & $targetPy -m pip install -r $ReqFile }
     } else {
-        $pipExit = Invoke-Native { & $targetPy -m pip install "requests>=2.31" "cryptography>=41" }
+        $pipExit = Invoke-Native { & $targetPy -m pip install "requests>=2.31" "cryptography>=41" "camoufox" }
     }
     if ($pipExit -ne 0) {
         Fail "pip install failed with exit code $pipExit"
         exit 1
     }
-    $vers = (& $targetPy -c "import requests, cryptography; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}')").Trim()
+    $vers = (& $targetPy -c "import requests, cryptography, camoufox; print(f'requests={requests.__version__}, cryptography={cryptography.__version__}, camoufox=OK')").Trim()
     Ok "Installed ($vers)"
+}
+
+if (-not $CheckOnly) {
+    $camPresent = (Invoke-Native { & $targetPy -c "import camoufox" 2>$null }) -eq 0
+    if ($camPresent) {
+        Write-Host "  Ensuring Camoufox browser binary is downloaded (python -m camoufox fetch)..."
+        $fetchExit = Invoke-Native { & $targetPy -m camoufox fetch }
+        if ($fetchExit -eq 0) {
+            Ok "Camoufox browser binary ready"
+        } else {
+            Warn "camoufox fetch exited with $fetchExit (you can re-run: $targetPy -m camoufox fetch)"
+        }
+    }
 }
 
 # 4. PowerShell UIAutomation assemblies
