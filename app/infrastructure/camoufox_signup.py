@@ -462,15 +462,34 @@ class CamoufoxAsusAccountDriver:
                     el.dispatchEvent(new Event('change', {{ bubbles: true }}));
                   }};
 
-                  const single = Array.from(document.querySelectorAll('#txtOtp, input[name*="otp" i], input[id*="otp" i], input[placeholder*="OTP" i], input[placeholder*="mã" i], input[maxlength="6"]')).find(isVis);
-                  if (single) {{
-                    setVal(single, code);
+                  const allInputs = Array.from(document.querySelectorAll('input')).filter(el => {{
+                    if (el.disabled || el.readOnly) return false;
+                    const t = (el.type || 'text').toLowerCase();
+                    if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'search', 'password'].includes(t)) return false;
+                    if (/^txt(Mail|Password)/i.test(el.id || '')) return false;
+                    return isVis(el);
+                  }});
+                  const narrow = allInputs.filter(el => {{
+                    const r = el.getBoundingClientRect();
+                    return el.maxLength === 1 || (r.width > 10 && r.width < 150);
+                  }});
+                  let splitRow = [];
+                  for (const a of narrow) {{
+                    const at = a.getBoundingClientRect().top;
+                    const row = narrow
+                      .filter(el => Math.abs(el.getBoundingClientRect().top - at) <= 40)
+                      .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+                    if (row.length >= code.length) {{ splitRow = row; break; }}
+                  }}
+                  if (splitRow.length >= code.length) {{
+                    for (let i = 0; i < code.length; i++) {{
+                      setVal(splitRow[i], code[i]);
+                      await sleep(60);
+                    }}
                   }} else {{
-                    const boxes = Array.from(document.querySelectorAll('input[maxlength="1"]')).filter(isVis);
-                    if (boxes.length >= code.length) {{
-                      for (let i = 0; i < code.length; i++) {{
-                        setVal(boxes[i], code[i]);
-                      }}
+                    const single = Array.from(document.querySelectorAll('#txtOtp, input[name*="otp" i], input[id*="otp" i], input[placeholder*="OTP" i], input[placeholder*="mã" i], input[maxlength="6"]')).find(isVis) || allInputs[0];
+                    if (single) {{
+                      setVal(single, code);
                     }} else {{
                       return false;
                     }}

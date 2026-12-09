@@ -1559,13 +1559,6 @@ function Fill-OtpCodeBox([string]$code) {
   for ($poll = 0; $poll -lt 6; $poll++) {
     foreach ($cand in (Find-SsoCandidateWindows)) {
       if ((By-VisibleId $cand 'txtMail') -or (By-VisibleId $cand 'txtPassword1')) { continue }
-      $otpEd = Find-SsoField $cand '' '驗證碼|認證碼|验证码|认证码|OTP|verification|code'
-      if ($otpEd -and (Is-Visible $otpEd)) {
-        $okOtp = Set-WebEditText $cand $otpEd $code $false
-        $subOtp = if ($okOtp) { Submit-OtpFormAfterFill $cand $otpEd } else { $false }
-        Log ('fill_otp: ok={0} submitted={1}' -f $okOtp, $subOtp)
-        return $okOtp
-      }
       $edits = $cand.FindAll([System.Windows.Automation.TreeScope]::Descendants, $ec)
       $validEdits = @()
       for ($i = 0; $i -lt $edits.Count; $i++) {
@@ -1582,16 +1575,45 @@ function Fill-OtpCodeBox([string]$code) {
         } catch {}
         $validEdits += $ed
       }
-      if ($validEdits.Count -ge $code.Length -and $validEdits[0].Current.BoundingRectangle.Width -lt 85) {
+      # Detect 6-box split OTP inputs FIRST (before single-box name match, which would only fill Box 1!)
+      $narrowEdits = @()
+      foreach ($ed in $validEdits) {
+        try {
+          $r = $ed.Current.BoundingRectangle
+          if ($r.Width -gt 10 -and $r.Width -lt 150 -and $r.Height -gt 10) {
+            $narrowEdits += $ed
+          }
+        } catch {}
+      }
+      $splitRow = @()
+      if ($narrowEdits.Count -ge $code.Length) {
+        foreach ($anchor in $narrowEdits) {
+          $aTop = $anchor.Current.BoundingRectangle.Top
+          $row = @($narrowEdits | Where-Object { [Math]::Abs($_.Current.BoundingRectangle.Top - $aTop) -le 40 } | Sort-Object { $_.Current.BoundingRectangle.Left })
+          if ($row.Count -ge $code.Length) {
+            $splitRow = $row
+            break
+          }
+        }
+      }
+      if ($splitRow.Count -ge $code.Length) {
         $allFilled = $true
         for ($idx = 0; $idx -lt $code.Length; $idx++) {
           $ch = [string]$code[$idx]
-          if (-not (Set-WebEditText $cand $validEdits[$idx] $ch $false)) { $allFilled = $false }
+          if (-not (Set-WebEditText $cand $splitRow[$idx] $ch $false)) { $allFilled = $false }
+          Start-Sleep -Milliseconds 70
         }
-        $lastEd = $validEdits[$code.Length - 1]
+        $lastEd = $splitRow[$code.Length - 1]
         $subSplit = if ($allFilled) { Submit-OtpFormAfterFill $cand $lastEd } else { $false }
         Log ('fill_otp_split: ok={0} submitted={1}' -f $allFilled, $subSplit)
         return $allFilled
+      }
+      $otpEd = Find-SsoField $cand '' '驗證碼|認證碼|验证码|认证码|OTP|verification|code'
+      if ($otpEd -and (Is-Visible $otpEd)) {
+        $okOtp = Set-WebEditText $cand $otpEd $code $false
+        $subOtp = if ($okOtp) { Submit-OtpFormAfterFill $cand $otpEd } else { $false }
+        Log ('fill_otp: ok={0} submitted={1}' -f $okOtp, $subOtp)
+        return $okOtp
       }
       if ($validEdits.Count -gt 0) {
         $okOtp2 = Set-WebEditText $cand $validEdits[0] $code $false

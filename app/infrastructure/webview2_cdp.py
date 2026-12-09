@@ -1233,9 +1233,24 @@ class WebView2CdpClient:
                   }});
                   if (!inputs.length) return 'empty';
                   let anchorOtp = null;
-                  if (inputs.length >= code.length && inputs.slice(0, code.length).every(el => el.maxLength === 1)) {{
-                    for (let i = 0; i < code.length; i++) setNative(inputs[i], code[i]);
-                    anchorOtp = inputs[code.length - 1];
+                  const narrow = inputs.filter(el => {{
+                    const r = el.getBoundingClientRect();
+                    return el.maxLength === 1 || (r.width > 10 && r.width < 150);
+                  }});
+                  let splitRow = [];
+                  for (const a of narrow) {{
+                    const at = a.getBoundingClientRect().top;
+                    const row = narrow
+                      .filter(el => Math.abs(el.getBoundingClientRect().top - at) <= 40)
+                      .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
+                    if (row.length >= code.length) {{ splitRow = row; break; }}
+                  }}
+                  if (splitRow.length >= code.length) {{
+                    for (let i = 0; i < code.length; i++) {{
+                      setNative(splitRow[i], code[i]);
+                      await sleep(60);
+                    }}
+                    anchorOtp = splitRow[code.length - 1];
                     anchorOtp.dispatchEvent(new Event('blur', {{ bubbles: true }}));
                   }} else {{
                     anchorOtp = inputs.find(el => /驗證|認證|验证|认证|otp|code|verif/i.test(
