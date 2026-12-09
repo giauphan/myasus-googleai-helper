@@ -152,6 +152,12 @@ class CamoufoxAsusAccountDriver:
 
         page = self._page
         try:
+            # Force a clean reload so retrying after a form error never stays on stale SPA state
+            try:
+                if (page.url or "").startswith("http"):
+                    page.goto("about:blank", wait_until="load", timeout=5000)
+            except Exception:
+                pass
             page.goto(self.signup_url, wait_until="domcontentloaded", timeout=35000)
         except Exception as exc:
             msg = str(exc)
@@ -427,11 +433,13 @@ class CamoufoxAsusAccountDriver:
                 except Exception:
                     pass
         submitted = not bool(post.get("stillSignup"))
+        has_captcha = bool(post.get("hasCaptcha"))
+        err_msg = str(post.get("err") or "").strip()
         extra = []
-        if post.get("hasCaptcha"):
+        if has_captcha:
             extra.append("captcha=true")
-        if post.get("err"):
-            extra.append("err=" + str(post.get("err"))[:80])
+        if err_msg:
+            extra.append("err=" + err_msg[:80])
         detail = (
             f"camoufox bday={str(bool(res.get('bdayOk'))).lower()} "
             f"agree={str(bool(res.get('agOk'))).lower()} "
@@ -439,7 +447,11 @@ class CamoufoxAsusAccountDriver:
             f"submitted={str(submitted).lower()}"
             + ((" " + " ".join(extra)) if extra else "")
         )
-        return True, detail
+        # Only report success if the form actually transitioned off signup OR a visible reCAPTCHA awaits the user.
+        # On any form error / failed submit without captcha, return False so account_usecases reloads & re-fills.
+        if submitted or (has_captcha and not err_msg):
+            return True, detail
+        return False, detail
 
     def fill_otp_code(self, code: str) -> bool:
         if not self.is_running() or not code:

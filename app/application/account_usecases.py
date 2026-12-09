@@ -124,7 +124,7 @@ def create_account_interactive(
                         recovered_cdp = bool(cdp_obj.recover_error_page())
                 except Exception:
                     pass
-                if ui_active:
+                if ui is not None and ui.is_running():
                     try:
                         ui.logout_current_account()
                     except Exception:
