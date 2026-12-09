@@ -528,20 +528,24 @@ class CamoufoxAsusAccountDriver:
 
         self.logout_current_account()
         page = self._page
+        # Always navigate to signin.aspx (not product_reg.aspx) so we never mistake an unauthenticated
+        # product_reg.aspx URL (before JS redirect) for an already-logged-in session.
+        lang_seg = "tw" if "/tw/" in (login_url or "").lower() else "vn"
+        signin_url = f"https://account.asus.com/{lang_seg}/signin.aspx"
         try:
-            page.goto(login_url, wait_until="domcontentloaded", timeout=35000)
+            page.goto(signin_url, wait_until="domcontentloaded", timeout=35000)
         except Exception as exc:
             msg = str(exc)
             if any(k in msg for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
                 return False, f"PAGE_ERROR_PROXY_FAILED: {msg}"
             return False, f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
 
-        # Wait for #txtMail and #txtPassword1 on loginform.aspx (or already redirected if session active)
-        deadline = time.time() + 22.0
+        # Wait for #txtMail and #txtPassword1 on signin/loginform
+        deadline = time.time() + 25.0
         ready = False
         while time.time() < deadline:
             cur_url = (page.url or "").lower()
-            if "product_reg" in cur_url or "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
+            if "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
                 return True, "already_logged_in"
             try:
                 has_login = page.evaluate(

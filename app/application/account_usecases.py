@@ -709,7 +709,20 @@ def add_products_batch(
             print(msg, flush=True)
 
     subs_map = eligible_subs or {}
+    merged_devices = list(devices or [])
+    local_count = len(merged_devices)
+    redis_added = 0
     if coordinator is not None and getattr(coordinator, "active", False):
+        if merged_devices and hasattr(coordinator, "push_devices"):
+            coordinator.push_devices(merged_devices)
+        if hasattr(coordinator, "pull_devices"):
+            seen_sns = {normalize_sn(d.sn) for d in merged_devices if normalize_sn(d.sn)}
+            for rd in coordinator.pull_devices():
+                rsn = normalize_sn(rd.sn)
+                if rsn and rsn not in seen_sns:
+                    seen_sns.add(rsn)
+                    merged_devices.append(rd)
+                    redis_added += 1
         remote_state = coordinator.sync_state(state_store.items)
         if remote_state:
             state_store.items.update(remote_state)
@@ -724,7 +737,7 @@ def add_products_batch(
         DeviceStatus.INVALID_CN,
     }
     queue = []
-    for dev in devices:
+    for dev in merged_devices:
         sn = normalize_sn(dev.sn)
         if not sn:
             continue
@@ -738,10 +751,13 @@ def add_products_batch(
         queue = queue[:limit]
 
     if not queue:
-        _say("[ADD-PRODUCTS] Khong con SN nao chua dang ky trong danh sach.")
+        _say(f"[ADD-PRODUCTS] Khong con SN nao chua dang ky (total={len(merged_devices)}, local={local_count}, redis_added={redis_added}).")
         return 0
 
-    _say(f"[ADD-PRODUCTS] Bat dau dang ky {len(queue)} SN (max {max_devices} may/tai khoan) -> {product_reg_url}")
+    _say(
+        f"[ADD-PRODUCTS] Total={len(merged_devices)} (local={local_count}, redis_added={redis_added}) -> "
+        f"bat dau dang ky {len(queue)} SN chua dang ky (max {max_devices} may/tai khoan) -> {product_reg_url}"
+    )
     registered_cnt = 0
     other_cnt = 0
     failed_cnt = 0
