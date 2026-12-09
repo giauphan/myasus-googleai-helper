@@ -141,24 +141,41 @@ function Find-PythonExe {
 }
 
 $pyExe = Find-PythonExe
-if (-not $pyExe -and $InstallPython -and -not $CheckOnly) {
+if (-not $pyExe -and -not $CheckOnly) {
     $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if (-not $winget) {
-        Fail "Python not found and winget is unavailable. Install Python 3.11 (x64) from https://www.python.org/downloads/ and check 'Add python.exe to PATH'."
-        exit 1
+    if ($winget) {
+        Write-Host "  Python not found -> installing Python 3.11 via winget..."
+        $wExit = Invoke-Native { & winget install -e --id Python.Python.3.11 --accept-package-agreements --accept-source-agreements }
+        if ($wExit -eq 0) {
+            $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+            $pyExe = Find-PythonExe
+        } else {
+            Warn "winget Python install exited with $wExit; falling back to official python.org installer..."
+        }
     }
-    Write-Host "  Installing Python 3.11 via winget..."
-    $wExit = Invoke-Native { & winget install -e --id Python.Python.3.11 --accept-package-agreements --accept-source-agreements }
-    if ($wExit -ne 0) {
-        Fail "winget Python install failed with exit code $wExit"
-        exit 1
+    if (-not $pyExe) {
+        $installerUrl = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-amd64.exe"
+        $installerPath = Join-Path $env:TEMP "python-3.11.9-amd64.exe"
+        Write-Host "  Downloading Python 3.11.9 (x64) from python.org..."
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $installerUrl -OutFile $installerPath -UseBasicParsing
+            $allUsers = if ($isAdmin) { "1" } else { "0" }
+            Write-Host "  Running silent Python 3.11.9 installer..."
+            $p = Start-Process -FilePath $installerPath -ArgumentList "/quiet InstallAllUsers=$allUsers PrependPath=1 Include_test=0" -Wait -PassThru
+            if ($p.ExitCode -ne 0) {
+                Warn "Python installer exited with $($p.ExitCode)"
+            }
+        } catch {
+            Warn "Direct Python download/install failed: $($_.Exception.Message)"
+        }
+        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+        $pyExe = Find-PythonExe
     }
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
-    $pyExe = Find-PythonExe
 }
 
 if (-not $pyExe) {
-    Fail "Python 3.10+ not found. Re-run with -InstallPython (or install Python 3.11 x64 and check 'Add to PATH')."
+    Fail "Python 3.10+ not found and auto-install failed. Install Python 3.11 x64 from https://www.python.org/downloads/ and check 'Add python.exe to PATH'."
     exit 1
 }
 
