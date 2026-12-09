@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Gmail IMAP OTP client, Windows clipboard adapter, and console prompter."""
 
+import email
+import email.utils
 import imaplib
 import socket
 import subprocess
@@ -215,6 +217,16 @@ class GmailImapOtpProvider:
                     if isinstance(item, tuple) and len(item) >= 2:
                         raw_bytes = item[1]
                         break
+                if raw_bytes:
+                    try:
+                        hdr_msg = email.message_from_bytes(raw_bytes[:4096])
+                        dt_hdr = hdr_msg.get("Date")
+                        if dt_hdr:
+                            dt = email.utils.parsedate_to_datetime(dt_hdr)
+                            if dt is not None and (time.time() - dt.timestamp()) > 240.0:
+                                continue
+                    except Exception:
+                        pass
                 code, subj, to_hdr = extract_asus_otp_from_email(raw_bytes, target_to=target_to)
                 if code:
                     return code, subj, to_hdr

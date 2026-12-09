@@ -121,8 +121,20 @@ class CamoufoxAsusAccountDriver:
                     const st = getComputedStyle(el);
                     return st.visibility !== 'hidden' && st.display !== 'none';
                   };
+                  const p = (location.pathname || '').toLowerCase();
+                  if (p.includes('verifymfa')) return 'otp';
                   const otp = document.querySelector('#txtOtp, input[name*="otp" i], input[id*="otp" i], input[placeholder*="OTP" i], input[maxlength="6"]');
                   if (isVis(otp)) return 'otp';
+                  const narrow = Array.from(document.querySelectorAll('input')).filter(el => {
+                    if (el.disabled || el.readOnly) return false;
+                    const t = (el.type || 'text').toLowerCase();
+                    if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'search', 'password'].includes(t)) return false;
+                    if (/^txt(Mail|Password)/i.test(el.id || '')) return false;
+                    if (!isVis(el)) return false;
+                    const r = el.getBoundingClientRect();
+                    return el.maxLength === 1 || (r.width > 10 && r.width < 150);
+                  });
+                  if (narrow.length >= 6) return 'otp';
                   const mail = document.querySelector('#txtMail');
                   const pw2 = document.querySelector('#txtPassword2');
                   if (isVis(mail) || isVis(pw2)) return 'signup';
@@ -466,11 +478,13 @@ class CamoufoxAsusAccountDriver:
     def fill_otp_code(self, code: str) -> bool:
         if not self.is_running() or not code:
             return False
+        code_clean = code.strip()
+        page = self._page
         try:
-            filled = self._page.evaluate(
-                f"""async () => {{
-                  const code = {json.dumps(code.strip())};
-                  const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+            # Tag visible OTP inputs so Playwright can type real keystrokes (required for Vue/React v-model on verifyMFA.aspx)
+            mode_info = page.evaluate(
+                f"""() => {{
+                  const codeLen = {len(code_clean)};
                   const isVis = (el) => {{
                     if (!el) return false;
                     const r = el.getBoundingClientRect();
@@ -478,14 +492,7 @@ class CamoufoxAsusAccountDriver:
                     const st = getComputedStyle(el);
                     return st.visibility !== 'hidden' && st.display !== 'none';
                   }};
-                  const setVal = (el, v) => {{
-                    el.focus();
-                    const desc = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
-                    if (desc && desc.set) desc.set.call(el, v); else el.value = v;
-                    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
-                    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
-                  }};
-
+                  document.querySelectorAll('[data-myasus-otp]').forEach(e => e.removeAttribute('data-myasus-otp'));
                   const allInputs = Array.from(document.querySelectorAll('input')).filter(el => {{
                     if (el.disabled || el.readOnly) return false;
                     const t = (el.type || 'text').toLowerCase();
@@ -503,31 +510,62 @@ class CamoufoxAsusAccountDriver:
                     const row = narrow
                       .filter(el => Math.abs(el.getBoundingClientRect().top - at) <= 40)
                       .sort((x, y) => x.getBoundingClientRect().left - y.getBoundingClientRect().left);
-                    if (row.length >= code.length) {{ splitRow = row; break; }}
+                    if (row.length >= codeLen) {{ splitRow = row; break; }}
                   }}
-                  if (splitRow.length >= code.length) {{
-                    for (let i = 0; i < code.length; i++) {{
-                      setVal(splitRow[i], code[i]);
-                      await sleep(60);
-                    }}
-                  }} else {{
-                    const single = Array.from(document.querySelectorAll('#txtOtp, input[name*="otp" i], input[id*="otp" i], input[placeholder*="OTP" i], input[placeholder*="mã" i], input[maxlength="6"]')).find(isVis) || allInputs[0];
-                    if (single) {{
-                      setVal(single, code);
-                    }} else {{
-                      return false;
-                    }}
+                  if (splitRow.length >= codeLen) {{
+                    for (let i = 0; i < codeLen; i++) splitRow[i].setAttribute('data-myasus-otp', String(i));
+                    return {{ mode: 'split', count: codeLen }};
                   }}
-                  await sleep(250);
-                  const btns = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
-                  const sub = btns.find(b => /^(Xác nhận|Xác minh|Gửi|Tiếp tục|Hoàn tất|Verify|Confirm|Submit|Next|Continue|送出|驗證|確認)$/i.test((b.textContent || b.value || '').trim()))
-                    || btns.find(b => /ButtonBlue|submit|verify|confirm/i.test((b.id || '') + ' ' + (b.className || '')));
-                  if (sub && !sub.disabled && !sub.hasAttribute('inert')) sub.click();
-                  await sleep(1500);
-                  return true;
+                  const single = Array.from(document.querySelectorAll('#txtOtp, input[name*="otp" i], input[id*="otp" i], input[placeholder*="OTP" i], input[placeholder*="mã" i], input[maxlength="6"]')).find(isVis) || allInputs[0];
+                  if (single) {{
+                    single.setAttribute('data-myasus-otp', 'single');
+                    return {{ mode: 'single', count: 1 }};
+                  }}
+                  return {{ mode: 'none', count: 0 }};
                 }}"""
-            )
-            return bool(filled)
+            ) or {}
+
+            mode = mode_info.get("mode")
+            if mode == "split":
+                for i, ch in enumerate(code_clean):
+                    loc = page.locator(f'input[data-myasus-otp="{i}"]').first
+                    loc.click(timeout=3000)
+                    loc.fill("", timeout=2000)
+                    loc.press_sequentially(ch, delay=40, timeout=5000)
+                    time.sleep(0.06)
+            elif mode == "single":
+                loc = page.locator('input[data-myasus-otp="single"]').first
+                loc.click(timeout=3000)
+                loc.fill("", timeout=2000)
+                loc.press_sequentially(code_clean, delay=40, timeout=8000)
+                page.keyboard.press("Tab")
+            else:
+                return False
+
+            time.sleep(0.45)
+            btn_info = page.evaluate(
+                """() => {
+                  const isVis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    if (r.width <= 4 || r.height <= 4) return false;
+                    const st = getComputedStyle(el);
+                    return st.visibility !== 'hidden' && st.display !== 'none';
+                  };
+                  const btns = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                  const notResend = (b) => !/gửi lại|yêu cầu mã|resend|send again|重新|再寄|返回|quay lại|back|cancel|hủy/i.test((b.textContent || b.value || '').trim());
+                  const sub = btns.find(b => notResend(b) && /^(Xác nhận|Xác minh|Gửi|Tiếp tục|Hoàn tất|Verify|Confirm|Submit|Next|Continue|送出|驗證|確認)$/i.test((b.textContent || b.value || '').trim()))
+                    || btns.find(b => notResend(b) && /ButtonBlue|submit|verify|confirm/i.test((b.id || '') + ' ' + (b.className || '')));
+                  if (!sub || sub.disabled || sub.hasAttribute('inert') || /disabled/i.test(sub.className || '')) return { ok: false, x: 0, y: 0 };
+                  sub.scrollIntoView({ block: 'center' });
+                  const r = sub.getBoundingClientRect();
+                  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                }"""
+            ) or {}
+            if btn_info.get("ok") and btn_info.get("x", 0) > 0:
+                page.mouse.click(int(btn_info["x"]), int(btn_info["y"]))
+            time.sleep(1.5)
+            return True
         except Exception:
             return False
 
@@ -658,11 +696,13 @@ class CamoufoxAsusAccountDriver:
                 self._log(f"[CAMOUFOX] Login OK -> {page.url}")
                 return True, "logged_in"
             _, sso_st = self.probe_sso_state()
-            if sso_st == "otp" and not otp_handled:
+            if (sso_st == "otp" or "verifymfa" in cur_path) and not otp_handled:
                 otp_handled = True
                 if otp_client is None:
                     return False, "OTP_REQUIRED_NO_IMAP"
-                self._log(f"[CAMOUFOX] Yeu cau OTP dang nhap cho {email_addr} -> dang cho Gmail IMAP...")
+                # Wait briefly for verifyMFA.aspx 6-box inputs to finish rendering
+                time.sleep(2.0)
+                self._log(f"[CAMOUFOX] Yeu cau OTP dang nhap ({page.url}) cho {email_addr} -> dang cho Gmail IMAP...")
                 code, _, _ = otp_client.wait_for_otp(
                     target_to=email_addr,
                     timeout_sec=otp_timeout_sec,
@@ -672,8 +712,9 @@ class CamoufoxAsusAccountDriver:
                 if not code:
                     return False, "OTP_TIMEOUT"
                 self._log(f"[CAMOUFOX] Dien OTP {code} cho {email_addr}...")
-                self.fill_otp_code(code)
-                wait_end = time.time() + 18.0
+                ok_fill = self.fill_otp_code(code)
+                self._log(f"[CAMOUFOX] fill_otp_code={ok_fill} -> cho chuyen trang...")
+                wait_end = time.time() + 20.0
                 continue
             err_txt = page.evaluate(
                 """() => {
@@ -688,7 +729,7 @@ class CamoufoxAsusAccountDriver:
         parsed_end = urllib.parse.urlparse(page.url or "")
         cur_host = (parsed_end.hostname or "").lower()
         cur_path = (parsed_end.path or "").lower()
-        if cur_host == "account.asus.com" and "loginform" not in cur_path and "signin" not in cur_path and cur_path not in ("", "/"):
+        if cur_host == "account.asus.com" and not any(k in cur_path for k in ("loginform", "signin", "verifymfa")) and cur_path not in ("", "/"):
             time.sleep(1.0)
             self._log(f"[CAMOUFOX] Login OK -> {page.url}")
             return True, "logged_in"
