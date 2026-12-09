@@ -23,6 +23,7 @@ from dataclasses import dataclass
 import http.client
 import json
 import os
+import re
 import select
 import socket
 import ssl
@@ -105,6 +106,22 @@ def parse_country_list(country: str) -> List[str]:
             seen.add(code)
             out.append(code)
     return out
+
+
+def _ip_subnet24(text: str) -> str:
+    """Extract IPv4 /24 prefix (a.b.c) from an IP string or JSON snippet like '{"ip":"83.97.112.25"}'."""
+    m = re.search(r"\b(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}\b", str(text or ""))
+    return m.group(1) if m else ""
+
+
+def _host_family(host: str) -> str:
+    """Normalize numbered proxy cluster hosts (e.g. vn-hcm-v014.prod.surfshark.com -> vn-hcm.prod.surfshark.com)."""
+    h = (host or "").strip().lower()
+    if not h:
+        return ""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", h):
+        return _ip_subnet24(h)
+    return re.sub(r"-v\d+(?=\.)", "", h)
 
 
 def parse_proxy_url(raw: str, *, source: str = "direct_url") -> Optional[ProxyLease]:
@@ -1087,6 +1104,9 @@ class ProxySessionController:
         self.rotate_per_device = bool(rotate_per_device)
         self.logger = logger
         self._failed_proxy_ids: List[str] = []
+        self._failed_host_families = set()
+        self._failed_subnets = set()
+        self._disabled_for_session = False
 
         self._client = ProxyGuardClient(self.proxy_guard_url) if self.use_proxy_guard else None
         self._fallbacks: List[ProxyLease] = []
@@ -1119,6 +1139,33 @@ class ProxySessionController:
         else:
             print(msg, flush=True)
 
+    def _mark_lease_failed(self, lease: Optional[ProxyLease], detail: str = "") -> None:
+        if lease is None:
+            return
+        if lease.proxy_id and lease.proxy_id not in self._failed_proxy_ids:
+            self._failed_proxy_ids.append(lease.proxy_id)
+            if len(self._failed_proxy_ids) > 50:
+                self._failed_proxy_ids = self._failed_proxy_ids[-50:]
+        fam = _host_family(lease.host)
+        if fam:
+            self._failed_host_families.add(fam)
+        sub = _ip_subnet24(detail) or _ip_subnet24(lease.host)
+        if sub:
+            self._failed_subnets.add(sub)
+
+    def _is_blocked_range(self, lease: Optional[ProxyLease]) -> bool:
+        if lease is None:
+            return False
+        if lease.proxy_id and lease.proxy_id in self._failed_proxy_ids:
+            return True
+        fam = _host_family(lease.host)
+        if fam and fam in self._failed_host_families:
+            return True
+        sub = _ip_subnet24(lease.host)
+        if sub and sub in self._failed_subnets:
+            return True
+        return False
+
     def _pick_lease(self, session_override: str = "") -> Tuple[Optional[ProxyLease], str]:
         if self._client is not None:
             targets = self.countries if self.countries else [""]
@@ -1132,21 +1179,31 @@ class ProxySessionController:
                 if offset > 0:
                     self._country_idx = idx + 1
                     self._log("[PROXY] Trying next round-robin country: %s" % (target_country or "any"))
-                lease, detail = self._client.lease_next(
-                    country=target_country,
-                    strategy=self.strategy,
-                    session_id=session_override or self.session_id,
-                    tag=self.tag,
-                    exclude_ids=list(self._failed_proxy_ids),
-                    provider=self.provider,
-                    pool=self.pool,
-                    dynamic_clean=self.dynamic_clean,
-                    mode=self.mode,
-                )
-                if lease is not None:
+                # Skip proxies belonging to an already-failed host family / IP range
+                for _skip in range(4):
+                    lease, detail = self._client.lease_next(
+                        country=target_country,
+                        strategy=self.strategy,
+                        session_id=session_override or self.session_id,
+                        tag=self.tag,
+                        exclude_ids=list(self._failed_proxy_ids),
+                        provider=self.provider,
+                        pool=self.pool,
+                        dynamic_clean=self.dynamic_clean,
+                        mode=self.mode,
+                    )
+                    if lease is None:
+                        last_detail = detail
+                        break
+                    if self._is_blocked_range(lease):
+                        self._log("[PROXY] Skipping blocked IP/host range: %s (family=%s)" % (lease.proxy_id, _host_family(lease.host)))
+                        if lease.proxy_id not in self._failed_proxy_ids:
+                            self._failed_proxy_ids.append(lease.proxy_id)
+                        self._client.report_health(lease.proxy_id, success=False, provider=self.provider)
+                        last_detail = f"blocked range {_host_family(lease.host)}"
+                        continue
                     return lease, "proxy_guard"
-                last_detail = detail
-                if detail.startswith("HTTP 0:"):
+                if last_detail.startswith("HTTP 0:"):
                     break
             self._log("[PROXY] Proxy Guard lease failed (%s) -> checking local fallback..." % last_detail)
 
@@ -1157,6 +1214,8 @@ class ProxySessionController:
         return None, "no_proxy"
 
     def start(self) -> bool:
+        if self._disabled_for_session:
+            return False
         lease, src = self._pick_lease()
         if lease is None:
             self._log("[PROXY] Khong lay duoc proxy nao (pool rong hoac loi ket noi) -> chay direct.")
@@ -1177,6 +1236,8 @@ class ProxySessionController:
         return True
 
     def rotate(self, reason: str = "", session_id: str = "") -> bool:
+        if self._disabled_for_session:
+            return False
         if not self._started:
             return self.start()
         # Flush any recorded stats for the previous lease before rotating.
@@ -1223,11 +1284,8 @@ class ProxySessionController:
         eff_auth = auth_error or (eff_code == 407)
         eff_rl = rate_limited or (eff_code in (403, 429))
         eff_ok = bool(success and not eff_auth and not eff_rl)
-        if not eff_ok and lease.proxy_id:
-            if lease.proxy_id not in self._failed_proxy_ids:
-                self._failed_proxy_ids.append(lease.proxy_id)
-                if len(self._failed_proxy_ids) > 50:
-                    self._failed_proxy_ids = self._failed_proxy_ids[-50:]
+        if not eff_ok:
+            self._mark_lease_failed(lease)
         self._client.report_health(
             lease.proxy_id,
             success=eff_ok,
@@ -1287,6 +1345,7 @@ class ProxySessionController:
     def start_and_verify(self, *, max_attempts: Optional[int] = None) -> Tuple[bool, str]:
         """Start proxy session and verify exit IP + ASUS SSO reachability; rotate on dead proxy, or stop (none) if all fail."""
         if not self.start():
+            self._disabled_for_session = True
             self._log("[PROXY] Khong lay duoc proxy nao -> tat proxy (none), chay direct.")
             return False, "khong lay duoc proxy nao"
         eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(3, len(self.countries))
@@ -1294,9 +1353,15 @@ class ProxySessionController:
         for attempt in range(1, eff_attempts + 1):
             ok_ip, ip_res = self.verify_exit_ip()
             if ok_ip:
-                self._log("[PROXY] Pre-flight check PASS (attempt %d/%d): %s" % (attempt, eff_attempts, ip_res))
-                return True, ip_res
+                sub = _ip_subnet24(ip_res)
+                if sub and sub in self._failed_subnets:
+                    ok_ip = False
+                    ip_res = f"exit IP subnet {sub}.0/24 already failed"
+                else:
+                    self._log("[PROXY] Pre-flight check PASS (attempt %d/%d): %s" % (attempt, eff_attempts, ip_res))
+                    return True, ip_res
             last_err = ip_res or "verify failed"
+            self._mark_lease_failed(self._current_lease, detail=last_err)
             self.report_result(success=False)
             self._log("[PROXY] Pre-flight check FAIL (attempt %d/%d): %s" % (attempt, eff_attempts, last_err))
             if attempt < eff_attempts:
@@ -1305,6 +1370,7 @@ class ProxySessionController:
                 if self._current_lease and self._current_lease.proxy_id in self._failed_proxy_ids:
                     self._log("[PROXY] Proxy Guard returned already-failed ID (%s) -> het proxy khac trong pool." % self._current_lease.proxy_id)
                     break
+        self._disabled_for_session = True
         self.stop()
         self._log("[PROXY] Tat ca proxy deu loi -> tat proxy (none), chay direct.")
         return False, last_err

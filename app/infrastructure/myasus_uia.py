@@ -1339,10 +1339,20 @@ function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '
 function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
   $w = Open-SsoLoginScreen (Get-Win)
   $lastLoginSwitch = [DateTime]::MinValue
-  for ($k = 0; $k -lt 25; $k++) {
+  $deadline = (Get-Date).AddSeconds(22)
+  for ($k = 0; $k -lt 15; $k++) {
+    if ((Get-Date) -ge $deadline) { break }
     $aw = Find-ActiveSsoWindow 'txtMail'
     if ($aw) { $w = $aw }
     elseif (($k % 6 -eq 5) -or (-not $w)) { $w = Open-SsoLoginScreen (Get-Win) }
+    if ($w) {
+      $errTxt = (Names $w) -join ' | '
+      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection") {
+        Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
+        Log 'prepare_login: WebView2 error page detected -> fail fast'
+        return $false
+      }
+    }
 
     $pw2Check = Find-SsoField $w 'txtPassword2' '確認密碼|Confirm'
     if ($pw2Check -and (Is-Visible $pw2Check) -and (((Get-Date) - $lastLoginSwitch).TotalSeconds -ge 2.5)) {
