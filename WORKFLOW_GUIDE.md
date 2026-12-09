@@ -4,19 +4,26 @@
 
 ---
 
-## ⚡ QUICK START — 3 COMMANDS CẦN NHỚ (COPY & CHẠY)
+## ⚡ QUICK START — 3 COMMANDS RIÊNG BIỆT (COPY & CHẠY)
 
 > **Lưu ý:** Mở PowerShell bằng **Run as Administrator** tại `myasus-googleai-helper\`.
 
-### 1) Tạo sẵn 10 tài khoản ASUS (chạy trước, qua Proxy Guard VN + tự điền OTP & tự lưu)
+### 1) Tạo sẵn tài khoản ASUS bằng Camoufox (tách riêng, hỗ trợ OTP & `--tw`)
 ```powershell
-python .\account_manager.py --create-account --count 10 --proxy-guard --proxy-country VN
+python .\account_manager.py --create-account --count 30 --camoufox --tw
 ```
+*(Thêm `--proxy-guard` nếu muốn xoay proxy round-robin `VN,US,JP,UK` theo `config\accounts_config.json`.)*
 
-### 2) Chạy Redeem hàng loạt (nhanh, qua Proxy Guard VN)
+### 2) Đăng ký sản phẩm (`devices.txt`) vào tài khoản bằng Camoufox (tách riêng, tự đồng bộ `device_state.json` + Redis)
+```powershell
+python .\account_manager.py --add-products --tw
+```
+*(Có thể thêm `--proxy-guard`, `--limit 20`, hoặc `--no-redis`.)*
+
+### 3) Chạy Redeem hàng loạt trên MyASUS (`redeem_worker.py` tự bỏ qua bước đăng ký cho các SN đã đăng ký ở Bước 2)
 * **Chạy 1 máy (hoặc nhiều VM cùng nối Upstash Redis trong `config\.env` / `config\accounts_config.json`):**
 ```powershell
-python .\redeem_worker.py --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
+python .\redeem_worker.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
 ```
 * *(Khi thêm SN mới vào `devices.txt` từ 1 máy, chạy lệnh này để đẩy list mới lên Redis cho mọi VM khác tự kéo về; thêm `--watch-redis` nếu muốn VM tự đợi SN mới 15s/lần):*
 ```powershell
@@ -24,10 +31,10 @@ python .\redeem_worker.py --push-devices
 ```
 * *(Hoặc nếu **không** dùng Redis và muốn chia tay 3 VM trên cùng `devices.txt`, đổi `--shard 1/3`, `2/3`, `3/3` trên từng VM):*
 ```powershell
-python .\redeem_worker.py --shard 1/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+python .\redeem_worker.py --shard 1/3 --proxy-guard --device-delay 3 --post-reg-wait 5
 ```
 
-### 3) Kiểm tra nhanh (Doctor / Proxy / Redis / Tiến độ)
+### Kiểm tra nhanh (Doctor / Proxy / Redis / Tiến độ)
 ```powershell
 python .\account_manager.py --doctor
 python .\account_manager.py --proxy-guard --proxy-country VN --check-proxy

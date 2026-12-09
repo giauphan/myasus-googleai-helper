@@ -21,6 +21,8 @@ from app.domain.policies import (
     count_account_devices,
     generate_password,
     normalize_email,
+    normalize_sn,
+    resolve_model_sub,
 )
 
 
@@ -679,3 +681,189 @@ class AccountSwitcher:
                 self._touch_account(cur3, max_per_account)
                 return cur3, True
             self.prompter.print_line("[WARN] Chua phat hien tai khoan moi tren MyASUS (hien tai: %s). Dang nhap xong nhan Enter hoac go 'skip'." % (cur3 or "chua dang nhap"))
+
+
+def add_products_batch(
+    *,
+    devices,
+    state_store: StateStorePort,
+    account_store: AccountStorePort,
+    browser,
+    product_reg_url: str,
+    eligible_subs: dict = None,
+    otp_client: Optional[OtpProviderPort] = None,
+    otp_timeout_sec: float = 120.0,
+    otp_poll_interval: float = 3.0,
+    default_password: str = "",
+    max_devices: int = DEFAULT_MAX_DEVICES,
+    limit: int = 0,
+    coordinator=None,
+    on_account_rotate: Optional[Callable[[str], None]] = None,
+    prompter: Optional[UserPromptPort] = None,
+) -> int:
+    """Register unregistered SNs from devices.txt to available accounts via Camoufox, syncing state + Redis."""
+    def _say(msg: str) -> None:
+        if prompter is not None:
+            prompter.print_line(msg)
+        else:
+            print(msg, flush=True)
+
+    subs_map = eligible_subs or {}
+    if coordinator is not None and getattr(coordinator, "active", False):
+        remote_state = coordinator.sync_state(state_store.items)
+        if remote_state:
+            state_store.items.update(remote_state)
+            state_store.save()
+        account_store.sync_from_state_items(state_store.items)
+
+    skip_statuses = {
+        DeviceStatus.REGISTERED,
+        DeviceStatus.REDEEMED,
+        DeviceStatus.OTHER_ACCOUNT,
+        DeviceStatus.WAIT_24H,
+        DeviceStatus.INVALID_CN,
+    }
+    queue = []
+    for dev in devices:
+        sn = normalize_sn(dev.sn)
+        if not sn:
+            continue
+        rec = state_store.get(sn)
+        st = (rec.get("status") or "").strip().lower()
+        if state_store.is_registered(sn) or st in skip_statuses:
+            continue
+        queue.append(dev)
+
+    if limit and limit > 0:
+        queue = queue[:limit]
+
+    if not queue:
+        _say("[ADD-PRODUCTS] Khong con SN nao chua dang ky trong danh sach.")
+        return 0
+
+    _say(f"[ADD-PRODUCTS] Bat dau dang ky {len(queue)} SN (max {max_devices} may/tai khoan) -> {product_reg_url}")
+    registered_cnt = 0
+    other_cnt = 0
+    failed_cnt = 0
+    cur_acc_email = ""
+    bad_accounts = set()
+
+    for idx, dev in enumerate(queue, 1):
+        sn = normalize_sn(dev.sn)
+        sub_tier = resolve_model_sub(dev.model, subs_map) or ""
+        claimed = False
+        if coordinator is not None and getattr(coordinator, "active", False):
+            if not coordinator.try_claim_device(sn):
+                _say(f"[{idx}/{len(queue)}] SKIP {sn}: dang duoc worker khac xu ly tren Redis.")
+                continue
+            claimed = True
+
+        try:
+            # Ensure we are logged into an account that still has a free slot
+            need_switch = not cur_acc_email or not can_account_accept_device(
+                account_store.accounts,
+                cur_acc_email,
+                sn,
+                state_items=state_store.items,
+                max_devices=max_devices,
+                default_max_devices=account_store.default_max_devices,
+            )
+            if need_switch:
+                logged_in = False
+                while True:
+                    cand = account_store.next_available_account(
+                        sn,
+                        state_items=state_store.items,
+                        max_devices=max_devices,
+                        exclude=list(bad_accounts),
+                    )
+                    if not cand:
+                        _say("[ADD-PRODUCTS] Het tai khoan trong slot trong accounts.json! Hay chay --create-account --camoufox truoc.")
+                        return 0 if registered_cnt > 0 else 1
+                    c_email = normalize_email(cand["email"])
+                    c_pw = (cand.get("password") or default_password or "").strip()
+                    if not c_pw:
+                        _say(f"[WARN] Tai khoan {c_email} khong co mat khau -> bo qua.")
+                        bad_accounts.add(c_email)
+                        continue
+                    if cur_acc_email and callable(on_account_rotate):
+                        try:
+                            on_account_rotate(f"add_products:{c_email}")
+                        except Exception:
+                            pass
+                    _say(f"\n[ADD-PRODUCTS] Dang nhap tai khoan {c_email}...")
+                    ok_login, login_det = browser.login_account(
+                        c_email,
+                        c_pw,
+                        login_url=product_reg_url,
+                        otp_client=otp_client,
+                        otp_timeout_sec=otp_timeout_sec,
+                        otp_poll_interval=otp_poll_interval,
+                    )
+                    if ok_login:
+                        cur_acc_email = c_email
+                        logged_in = True
+                        break
+                    _say(f"[WARN] Dang nhap {c_email} that bai ({login_det}) -> thu tai khoan ke tiep.")
+                    bad_accounts.add(c_email)
+                if not logged_in:
+                    break
+
+            _say(f"[{idx}/{len(queue)}] Dang ky SN={sn} MODEL={dev.model} CN={dev.cn} -> {cur_acc_email} ...")
+            outcome, detail = browser.register_product(sn, cn=dev.cn, product_reg_url=product_reg_url)
+            if outcome == "AUTH_REQUIRED":
+                cur_acc_email = ""
+                _say(f"[WARN] Phien dang nhap het han khi dang ky {sn} -> se dang nhap lai o luot tiep.")
+                failed_cnt += 1
+                continue
+
+            if outcome == "REGISTERED_NEW":
+                rec_out = state_store.record_outcome(
+                    sn=sn,
+                    model=dev.model,
+                    cn=dev.cn,
+                    sub=sub_tier,
+                    events=["REGISTERED_NEW"],
+                    message=detail,
+                    account=cur_acc_email,
+                )
+                account_store.bind_device(cur_acc_email, sn)
+                if coordinator is not None and getattr(coordinator, "active", False) and rec_out:
+                    coordinator.publish_device_outcome(sn, rec_out)
+                registered_cnt += 1
+                _say(f"[OK] Da dang ky {sn} vao {cur_acc_email} ({detail}).")
+            elif outcome == "OTHER_ACCOUNT":
+                rec_out = state_store.record_outcome(
+                    sn=sn,
+                    model=dev.model,
+                    cn=dev.cn,
+                    sub=sub_tier,
+                    events=["OTHER_ACCOUNT"],
+                    message=detail,
+                )
+                if coordinator is not None and getattr(coordinator, "active", False) and rec_out:
+                    coordinator.publish_device_outcome(sn, rec_out)
+                other_cnt += 1
+                _say(f"[SKIP] {sn} da thuoc tai khoan khac ({detail}).")
+            elif outcome == "INVALID_CN":
+                rec_out = state_store.record_outcome(
+                    sn=sn,
+                    model=dev.model,
+                    cn=dev.cn,
+                    sub=sub_tier,
+                    events=["INVALID_CN"],
+                    message=detail,
+                )
+                if coordinator is not None and getattr(coordinator, "active", False) and rec_out:
+                    coordinator.publish_device_outcome(sn, rec_out)
+                failed_cnt += 1
+                _say(f"[ERR] {sn} khong hop le ({detail}).")
+            else:
+                failed_cnt += 1
+                _say(f"[WARN] Dang ky {sn} loi ({detail}).")
+        finally:
+            if claimed and coordinator is not None:
+                coordinator.release_device(sn)
+
+    _say(f"\n[ADD-PRODUCTS DONE] registered={registered_cnt}, other_account={other_cnt}, failed={failed_cnt}")
+    return 0 if (registered_cnt > 0 or failed_cnt == 0) else 1

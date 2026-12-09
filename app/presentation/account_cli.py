@@ -7,13 +7,19 @@ import os
 import sys
 import time
 
-from app.application.account_usecases import AccountSwitcher, create_account_interactive
+from app.application.account_usecases import (
+    AccountSwitcher,
+    add_products_batch,
+    create_account_interactive,
+)
 from app.domain.models import DEFAULT_MAX_DEVICES
 from app.domain.policies import normalize_email, normalize_sn
 from app.infrastructure.asus_products_api import AsusProductsApiClient, extract_ticket_from_input
 from app.infrastructure.camoufox_signup import (
     CamoufoxAsusAccountDriver,
+    DEFAULT_ASUS_PRODUCT_REG_URL,
     DEFAULT_ASUS_SIGNUP_URL,
+    TW_ASUS_PRODUCT_REG_URL,
     TW_ASUS_SIGNUP_URL,
 )
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
@@ -25,10 +31,12 @@ from app.infrastructure.proxy_guard import (
     cleanup_stale_local_wininet_proxy,
     force_disable_wininet_proxy,
 )
+from app.infrastructure.redis_sync import RedisCoordinator
 from app.infrastructure.storage import (
     JsonAccountStore,
     JsonDeviceStateStore,
     infer_project_root,
+    load_devices,
     load_dotenv,
     load_eligible_subs,
     load_otp_config,
@@ -401,6 +409,11 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--wait-otp", action="store_true", help="Cho va lay ma OTP ASUS tu Gmail IMAP")
     ap.add_argument("--to", default="", help="Loc OTP gui den dia chi email cu the (alias)")
     ap.add_argument("--create-account", action="store_true", help="Tao tai khoan ASUS moi (ho tro OTP + dung cho reCAPTCHA)")
+    ap.add_argument("--add-products", action="store_true", help="Dang ky hang loat SN tu devices.txt vao cac tai khoan trong accounts.json bang Camoufox (tach rieng khoi redeem_worker.py)")
+    ap.add_argument("--devices", default="", help="File devices.txt cho --add-products (mac dinh: devices.txt)")
+    ap.add_argument("--limit", type=int, default=0, help="Gioi han so SN dang ky trong 1 luot --add-products (0 = khong gioi han)")
+    ap.add_argument("--product-reg-url", default="", help="URL trang dang ky san pham cho --add-products (mac dinh: .../vn/product_reg.aspx hoac .../tw/product_reg.aspx khi dung --tw)")
+    ap.add_argument("--no-redis", action="store_true", help="Tat dong bo Redis cho --add-products")
     ap.add_argument("--camoufox", action="store_true", help="Dung trinh duyet Camoufox mo https://account.asus.com/vn/signup.aspx de tao tai khoan (khong can MyASUS UI)")
     ap.add_argument("--tw", action="store_true", help="Dung trang dang ky ASUS Taiwan (https://account.asus.com/tw/signup.aspx) cho --camoufox")
     ap.add_argument("--signup-url", default="", help="URL trang dang ky ASUS cho --camoufox (mac dinh: %s)" % DEFAULT_ASUS_SIGNUP_URL)
@@ -455,7 +468,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
             fallback_proxy=eff_fb_proxy,
             fallback_file=eff_fb_file,
-            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (not a.camoufox) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
+            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (not a.camoufox) and (not a.add_products) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
         )
 
     if a.check_proxy:
@@ -502,7 +515,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             if proxy_ctrl is not None:
                 proxy_ctrl.stop()
 
-    if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add):
+    if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add and not a.add_products):
         state_file = os.path.join(base_dir, "device_state.json")
         state_items = JsonDeviceStateStore(state_file).items if os.path.exists(state_file) else None
         print(format_account_summary(pool, state_items=state_items))
@@ -535,6 +548,71 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         clipboard.copy(code)
         print("OTP=%s (to=%s, subject=%s) [copied]" % (code, to_hdr, subj))
         return 0
+
+    if a.add_products:
+        base_dir = infer_project_root(a.accounts)
+        devices_path = a.devices or os.path.join(base_dir, "devices.txt")
+        state_file = os.path.join(base_dir, "device_state.json")
+        state_store = JsonDeviceStateStore(state_file)
+        eligible_subs = load_eligible_subs(
+            resolve_config_path(base_dir, "eligible_models.json"),
+            fallback_path=os.path.join(os.path.dirname(base_dir), "eligible_models.json"),
+        )
+        all_devices = load_devices(devices_path)
+        prompter = ConsolePrompter()
+
+        if proxy_ctrl is not None:
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+            if not ok_proxy:
+                prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
+                proxy_ctrl = None
+
+        redis_coord = None
+        if not a.no_redis:
+            env_redis_url = (os.environ.get("MYASUS_REDIS_URL") or os.environ.get("REDIS_URL") or "").strip()
+            cfg_redis = cfg.redis
+            eff_redis_url = env_redis_url or (cfg_redis.url if (cfg_redis and cfg_redis.enabled) else "")
+            if eff_redis_url:
+                redis_coord = RedisCoordinator(
+                    url=eff_redis_url,
+                    prefix=(cfg_redis.prefix if cfg_redis else "myasus") or "myasus",
+                    lock_ttl_sec=(cfg_redis.lock_ttl_sec if cfg_redis else 300),
+                )
+                redis_coord.connect()
+
+        eff_reg_url = (a.product_reg_url or "").strip() or (TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL)
+        relay_url = proxy_ctrl._relay.local_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+        browser = CamoufoxAsusAccountDriver(
+            headless=a.headless,
+            proxy_server=relay_url,
+        )
+        prompter.print_line("[CAMOUFOX] Add Products -> %s%s" % (eff_reg_url, f" (proxy={relay_url})" if relay_url else " (direct)"))
+        try:
+            return add_products_batch(
+                devices=all_devices,
+                state_store=state_store,
+                account_store=pool,
+                browser=browser,
+                product_reg_url=eff_reg_url,
+                eligible_subs=eligible_subs,
+                otp_client=otp_client,
+                otp_timeout_sec=cfg.otp_timeout_sec,
+                otp_poll_interval=cfg.otp_poll_interval_sec,
+                default_password=cfg.default_account_password,
+                max_devices=a.max_devices,
+                limit=a.limit,
+                coordinator=redis_coord,
+                on_account_rotate=(
+                    (lambda reason: proxy_ctrl.rotate(reason=reason))
+                    if (proxy_ctrl is not None and proxy_ctrl.active)
+                    else None
+                ),
+                prompter=prompter,
+            )
+        finally:
+            browser.close()
+            if proxy_ctrl is not None:
+                proxy_ctrl.stop()
 
     if a.create_account:
         base_dir = infer_project_root(a.accounts)

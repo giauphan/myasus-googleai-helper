@@ -9,6 +9,8 @@ from typing import Optional, Tuple
 
 DEFAULT_ASUS_SIGNUP_URL = "https://account.asus.com/vn/signup.aspx"
 TW_ASUS_SIGNUP_URL = "https://account.asus.com/tw/signup.aspx"
+DEFAULT_ASUS_PRODUCT_REG_URL = "https://account.asus.com/vn/product_reg.aspx"
+TW_ASUS_PRODUCT_REG_URL = "https://account.asus.com/tw/product_reg.aspx"
 
 
 class CamoufoxAsusAccountDriver:
@@ -506,6 +508,337 @@ class CamoufoxAsusAccountDriver:
             return bool(filled)
         except Exception:
             return False
+
+    def login_account(
+        self,
+        email_addr: str,
+        password: str,
+        *,
+        login_url: str = DEFAULT_ASUS_PRODUCT_REG_URL,
+        otp_client=None,
+        otp_timeout_sec: float = 120.0,
+        otp_poll_interval: float = 3.0,
+    ) -> Tuple[bool, str]:
+        """Log into an existing ASUS account in Camoufox, handling Gmail IMAP OTP if prompted."""
+        self._last_email = (email_addr or "").strip().lower()
+        try:
+            self.start()
+        except Exception as exc:
+            return False, str(exc)
+
+        self.logout_current_account()
+        page = self._page
+        try:
+            page.goto(login_url, wait_until="domcontentloaded", timeout=35000)
+        except Exception as exc:
+            msg = str(exc)
+            if any(k in msg for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
+                return False, f"PAGE_ERROR_PROXY_FAILED: {msg}"
+            return False, f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
+
+        # Wait for #txtMail and #txtPassword1 on loginform.aspx (or already redirected if session active)
+        deadline = time.time() + 22.0
+        ready = False
+        while time.time() < deadline:
+            cur_url = (page.url or "").lower()
+            if "product_reg" in cur_url or "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
+                return True, "already_logged_in"
+            try:
+                has_login = page.evaluate(
+                    """() => {
+                      const vis = (s) => {
+                        const el = document.querySelector(s);
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 1 && r.height > 1 && getComputedStyle(el).display !== 'none';
+                      };
+                      return vis('#txtMail') && vis('#txtPassword1');
+                    }"""
+                )
+                if has_login:
+                    ready = True
+                    break
+            except Exception:
+                pass
+            time.sleep(0.5)
+
+        if not ready:
+            return False, f"Khong thay form dang nhap tren {page.url}"
+
+        baseline_uid = 0
+        if otp_client is not None:
+            try:
+                baseline_uid = otp_client.snapshot_cursor()
+            except Exception:
+                baseline_uid = 0
+
+        time.sleep(0.6)
+        for sel, val in (("#txtMail", email_addr), ("#txtPassword1", password)):
+            try:
+                loc = page.locator(sel).first
+                loc.scroll_into_view_if_needed(timeout=5000)
+                loc.click(timeout=5000)
+                loc.fill("", timeout=3000)
+                loc.press_sequentially(val, delay=18, timeout=15000)
+                page.keyboard.press("Tab")
+            except Exception as exc:
+                return False, f"Dien {sel} loi: {exc}"
+            time.sleep(0.2)
+
+        time.sleep(0.4)
+        btn_info = page.evaluate(
+            """() => {
+              const isVis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+              };
+              const all = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+              const btn = all.find(b => /^(Đăng nhập|登入|登录|Sign [Ii]n|Log [Ii]n|Login)$/i.test((b.textContent || b.value || '').trim()))
+                || all.find(b => /ButtonBlue|btnLogin|btnSignIn|submit/i.test((b.id || '') + ' ' + (b.className || '')));
+              if (!btn) return { ok: false, x: 0, y: 0 };
+              btn.scrollIntoView({ block: 'center' });
+              const r = btn.getBoundingClientRect();
+              return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            }"""
+        ) or {}
+        if btn_info.get("ok") and btn_info.get("x", 0) > 0:
+            try:
+                page.mouse.click(int(btn_info["x"]), int(btn_info["y"]))
+            except Exception:
+                pass
+        else:
+            try:
+                page.keyboard.press("Enter")
+            except Exception:
+                pass
+
+        # Wait for redirect, OTP prompt, or login error
+        otp_handled = False
+        wait_end = time.time() + 20.0
+        while time.time() < wait_end:
+            time.sleep(0.6)
+            cur_url = (page.url or "").lower()
+            if "product_reg" in cur_url or "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
+                return True, "logged_in"
+            _, sso_st = self.probe_sso_state()
+            if sso_st == "otp" and not otp_handled:
+                otp_handled = True
+                if otp_client is None:
+                    return False, "OTP_REQUIRED_NO_IMAP"
+                self._log(f"[CAMOUFOX] Yeu cau OTP dang nhap cho {email_addr} -> dang cho Gmail IMAP...")
+                code, _, _ = otp_client.wait_for_otp(
+                    target_to=email_addr,
+                    timeout_sec=otp_timeout_sec,
+                    poll_interval=otp_poll_interval,
+                    min_uid=baseline_uid,
+                )
+                if not code:
+                    return False, "OTP_TIMEOUT"
+                self._log(f"[CAMOUFOX] Dien OTP {code} cho {email_addr}...")
+                self.fill_otp_code(code)
+                wait_end = time.time() + 18.0
+                continue
+            err_txt = page.evaluate(
+                """() => {
+                  const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                  const m = t.match(/密碼錯誤|帳號或密碼|incorrect|wrong password|invalid password|mật khẩu.*không đúng/i);
+                  return m ? m[0] : '';
+                }"""
+            ) or ""
+            if err_txt:
+                return False, f"LOGIN_FAILED: {err_txt}"
+
+        cur_url = (page.url or "").lower()
+        if "loginform" not in cur_url and "signin" not in cur_url:
+            return True, "logged_in"
+        return False, f"LOGIN_TIMEOUT ({page.url})"
+
+    def register_product(
+        self,
+        sn: str,
+        *,
+        cn: str = "",
+        product_reg_url: str = DEFAULT_ASUS_PRODUCT_REG_URL,
+    ) -> Tuple[str, str]:
+        """Register one product SN (and optional CN) on account.asus.com/<lang>/product_reg.aspx.
+
+        Returns (outcome, detail) where outcome is one of:
+          REGISTERED_NEW | OTHER_ACCOUNT | INVALID_CN | AUTH_REQUIRED | ERROR
+        """
+        if not self.is_running():
+            return "ERROR", "Camoufox chua khoi dong"
+        page = self._page
+        captured = {"reg": None, "model": None}
+
+        def _on_resp(resp):
+            try:
+                u = (resp.url or "").lower()
+                if "productapi/regproduct" in u:
+                    captured["reg"] = resp.json()
+                elif "productapi/getproducttypemodel" in u:
+                    captured["model"] = resp.json()
+            except Exception:
+                pass
+
+        page.on("response", _on_resp)
+        try:
+            try:
+                page.goto(product_reg_url, wait_until="domcontentloaded", timeout=35000)
+            except Exception as exc:
+                msg = str(exc)
+                if any(k in msg for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
+                    return "ERROR", f"PAGE_ERROR_PROXY_FAILED: {msg}"
+                return "ERROR", f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
+
+            cur_url = (page.url or "").lower()
+            if "loginform" in cur_url or "signin" in cur_url:
+                return "AUTH_REQUIRED", "Redirected to loginform"
+
+            # Wait for SN input box on product_reg.aspx
+            sn_sel = ""
+            wait_sn_end = time.time() + 18.0
+            while time.time() < wait_sn_end:
+                cur_url = (page.url or "").lower()
+                if "loginform" in cur_url or "signin" in cur_url:
+                    return "AUTH_REQUIRED", "Redirected to loginform"
+                found = page.evaluate(
+                    """() => {
+                      const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 40 && r.height > 12 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                      };
+                      const cands = Array.from(document.querySelectorAll('input')).filter(el => {
+                        if (el.disabled || el.readOnly) return false;
+                        const t = (el.type || 'text').toLowerCase();
+                        if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'password', 'search'].includes(t)) return false;
+                        const meta = (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '');
+                        if (/search|尋找|tìm kiếm/i.test(meta)) return false;
+                        return isVis(el);
+                      });
+                      const best = cands.find(el => /serial|sê-?ri|序號|sn/i.test(
+                        (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')
+                      )) || cands[0];
+                      if (!best) return '';
+                      if (best.id) return '#' + best.id;
+                      if (best.name) return 'input[name="' + best.name + '"]';
+                      best.setAttribute('data-myasus-sn', '1');
+                      return 'input[data-myasus-sn="1"]';
+                    }"""
+                ) or ""
+                if found:
+                    sn_sel = found
+                    break
+                time.sleep(0.5)
+
+            if not sn_sel:
+                return "ERROR", "Khong tim thay o nhap Serial Number tren product_reg.aspx"
+
+            loc_sn = page.locator(sn_sel).first
+            loc_sn.scroll_into_view_if_needed(timeout=5000)
+            loc_sn.click(timeout=5000)
+            loc_sn.fill("", timeout=3000)
+            loc_sn.press_sequentially(sn.strip().upper(), delay=20, timeout=15000)
+            page.keyboard.press("Tab")
+            time.sleep(1.8)
+
+            # Fill Check Number if the page displays a CheckNum input
+            if cn:
+                cn_sel = page.evaluate(
+                    """() => {
+                      const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        return r.width > 20 && r.height > 12 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                      };
+                      const el = Array.from(document.querySelectorAll('input')).find(e => {
+                        if (!isVis(e) || e.disabled || e.readOnly) return false;
+                        const meta = (e.placeholder || '') + ' ' + (e.name || '') + ' ' + (e.id || '') + ' ' + (e.getAttribute('aria-label') || '');
+                        return /check\s*num|check\s*code|檢查碼|核對碼|mã kiểm tra/i.test(meta);
+                      });
+                      if (!el) return '';
+                      if (el.id) return '#' + el.id;
+                      el.setAttribute('data-myasus-cn', '1');
+                      return 'input[data-myasus-cn="1"]';
+                    }"""
+                ) or ""
+                if cn_sel:
+                    try:
+                        loc_cn = page.locator(cn_sel).first
+                        loc_cn.click(timeout=3000)
+                        loc_cn.fill("", timeout=2000)
+                        loc_cn.press_sequentially(cn.strip().upper(), delay=20, timeout=8000)
+                        page.keyboard.press("Tab")
+                        time.sleep(0.3)
+                    except Exception:
+                        pass
+
+            # Click the product registration submit button
+            sub_info = page.evaluate(
+                """() => {
+                  const isVis = (el) => {
+                    if (!el) return false;
+                    const r = el.getBoundingClientRect();
+                    return r.width > 10 && r.height > 10 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                  };
+                  const all = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                  const btn = all.find(b => {
+                    if (b.disabled || b.hasAttribute('inert') || /disabled/i.test(b.className || '')) return false;
+                    const t = (b.textContent || b.value || '').trim();
+                    return /^(Đăng ký|Đăng ký sản phẩm|Gửi|Xác nhận|註冊|送出|提交|確認|Register|Submit|Confirm)$/i.test(t);
+                  }) || all.find(b => !b.disabled && /ButtonBlue|btnSubmit|btnRegister/i.test((b.id || '') + ' ' + (b.className || '')));
+                  if (!btn) return { ok: false, x: 0, y: 0 };
+                  btn.scrollIntoView({ block: 'center' });
+                  const r = btn.getBoundingClientRect();
+                  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                }"""
+            ) or {}
+            if sub_info.get("ok") and sub_info.get("x", 0) > 0:
+                page.mouse.click(int(sub_info["x"]), int(sub_info["y"]))
+            else:
+                return "ERROR", "Khong tim thay nut Submit tren product_reg.aspx"
+
+            # Wait up to 15s (or +30s if visible reCAPTCHA challenge appears) for ProductApi/RegProduct JSON
+            deadline = time.time() + 15.0
+            extended_for_captcha = False
+            while time.time() < deadline:
+                if captured["reg"] is not None:
+                    break
+                if not extended_for_captcha:
+                    has_cap = page.evaluate(
+                        """() => Array.from(document.querySelectorAll('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA" i]')).some(el => {
+                          const r = el.getBoundingClientRect();
+                          return r.width > 120 && r.height > 120 && getComputedStyle(el).display !== 'none';
+                        })"""
+                    )
+                    if has_cap:
+                        extended_for_captcha = True
+                        self._log("[CAMOUFOX] Phat hien reCAPTCHA khi dang ky SN -> vui long hoan tat tren trinh duyet (cho them 35s)...")
+                        deadline = time.time() + 35.0
+                time.sleep(0.4)
+
+            reg = captured["reg"]
+            if isinstance(reg, dict):
+                code = reg.get("StatusCode")
+                msg = str(reg.get("Message") or "")
+                res_obj = reg.get("Result") if isinstance(reg.get("Result"), dict) else {}
+                ui_msg = str(res_obj.get("Message") or msg or "")
+                low = (msg + " " + ui_msg).lower()
+                if code == 0:
+                    return "REGISTERED_NEW", ui_msg or "SUCCESS"
+                if code == 3 or "already registered" in low or "đã được đăng ký" in low or "已註冊" in low or "已经注册" in low:
+                    return "OTHER_ACCOUNT", ui_msg or "already registered"
+                if "check" in low or "serial" in low or "invalid" in low or "不正確" in low or "không hợp lệ" in low:
+                    return "INVALID_CN", ui_msg or f"StatusCode={code}"
+                return "ERROR", f"StatusCode={code}: {ui_msg}"
+
+            return "ERROR", "Timeout cho phan hoi ProductApi/RegProduct"
+        finally:
+            try:
+                page.remove_listener("response", _on_resp)
+            except Exception:
+                pass
 
     def close(self) -> None:
         self._started = False
