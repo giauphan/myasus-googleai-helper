@@ -1402,7 +1402,14 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
       $clicked = $false
       $hasPw = [bool]($pw -and $pw.Length -gt 0)
       if ($hasPw -and $mOk -and $pOk) {
-        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox '密碼錯誤|帳號或密碼|驗證碼|認證碼|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha'
+        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox '密碼錯誤|帳號或密碼|驗證碼|認證碼|目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha'
+        Start-Sleep -Milliseconds 400
+        $postLoginTxt = (Names $w) -join ' | '
+        if ($postLoginTxt -match '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts') {
+          Log 'UI_DETAIL=RATE_LIMIT_WAIT_60S'
+          Log 'prepare_login: ASUS 1-minute verification rate limit detected'
+          return $false
+        }
       } elseif ($loginBtn) {
         Scroll-WebIntoView $loginBtn
       }

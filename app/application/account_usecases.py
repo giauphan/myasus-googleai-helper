@@ -516,9 +516,21 @@ class AccountSwitcher:
             return owner, True
 
         if pw:
-            if not prepped:
+            if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
+                self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % owner)
+                self._notify_account_rotate("rate_limit_60s:%s" % owner)
+                time.sleep(65.0)
+                otp_cursor = self._snapshot_otp_cursor()
+                prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
+            elif not prepped:
                 self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (owner, ui_detail or "-"))
                 prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
+                if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
+                    self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % owner)
+                    self._notify_account_rotate("rate_limit_60s:%s" % owner)
+                    time.sleep(65.0)
+                    otp_cursor = self._snapshot_otp_cursor()
+                    prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
             auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
             if auto_acc == owner:
                 self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
@@ -559,9 +571,21 @@ class AccountSwitcher:
                 return c_email, True
 
             if c_pw:
-                if not prepped:
+                if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
+                    self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % c_email)
+                    self._notify_account_rotate("rate_limit_60s:%s" % c_email)
+                    time.sleep(65.0)
+                    otp_cursor = self._snapshot_otp_cursor()
+                    prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
+                elif not prepped:
                     self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (c_email, ui_detail or "-"))
                     prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
+                    if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
+                        self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % c_email)
+                        self._notify_account_rotate("rate_limit_60s:%s" % c_email)
+                        time.sleep(65.0)
+                        otp_cursor = self._snapshot_otp_cursor()
+                        prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
                 auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor, password=c_pw)
                 if auto_acc2 == normalize_email(c_email):
                     self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
