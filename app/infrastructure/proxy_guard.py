@@ -330,6 +330,9 @@ class ProxyGuardClient:
         session_id: str = "",
         tag: str = "",
         preferred_id: str = "",
+        exclude_ids: Optional[List[str]] = None,
+        provider: str = "",
+        pool: str = "",
         dynamic_clean: bool = False,
         mode: str = "upstream",
     ) -> Tuple[Optional[ProxyLease], str]:
@@ -346,6 +349,14 @@ class ProxyGuardClient:
             body["tag"] = tag.strip()
         if preferred_id:
             body["preferred_id"] = preferred_id.strip()
+        if exclude_ids:
+            clean_excl = [str(x).strip() for x in exclude_ids if str(x).strip()]
+            if clean_excl:
+                body["exclude_ids"] = clean_excl
+        if provider:
+            body["provider"] = provider.strip()
+        if pool:
+            body["pool"] = pool.strip()
         if dynamic_clean:
             body["dynamic_clean"] = True
 
@@ -431,6 +442,7 @@ class ProxyGuardClient:
         proxy_id: str,
         *,
         success: bool,
+        provider: str = "",
         status_code: Optional[int] = None,
         rate_limited: bool = False,
         auth_error: bool = False,
@@ -445,6 +457,8 @@ class ProxyGuardClient:
             "id": proxy_id,
             "success": bool(success),
         }
+        if provider:
+            body["provider"] = provider.strip()
         if status_code is not None:
             body["status_code"] = int(status_code)
         if rate_limited:
@@ -1049,6 +1063,8 @@ class ProxySessionController:
         session_id: str = "",
         dynamic_clean: bool = False,
         mode: str = "upstream",
+        provider: str = "asus",
+        pool: str = "",
         fallback_proxy: str = "",
         fallback_file: str = "",
         apply_system_proxy: bool = True,
@@ -1065,9 +1081,12 @@ class ProxySessionController:
         self.session_id = (session_id or "").strip()
         self.dynamic_clean = bool(dynamic_clean)
         self.mode = (mode or "upstream").strip().lower()
+        self.provider = (provider or "asus").strip()
+        self.pool = (pool or "").strip()
         self.apply_system_proxy = bool(apply_system_proxy)
         self.rotate_per_device = bool(rotate_per_device)
         self.logger = logger
+        self._failed_proxy_ids: List[str] = []
 
         self._client = ProxyGuardClient(self.proxy_guard_url) if self.use_proxy_guard else None
         self._fallbacks: List[ProxyLease] = []
@@ -1118,6 +1137,9 @@ class ProxySessionController:
                     strategy=self.strategy,
                     session_id=session_override or self.session_id,
                     tag=self.tag,
+                    exclude_ids=list(self._failed_proxy_ids),
+                    provider=self.provider,
+                    pool=self.pool,
                     dynamic_clean=self.dynamic_clean,
                     mode=self.mode,
                 )
@@ -1165,6 +1187,7 @@ class ProxySessionController:
                 self._client.report_health(
                     prev.proxy_id,
                     success=(last_st not in (403, 407, 429)),
+                    provider=self.provider,
                     status_code=(last_st or None),
                     auth_error=(last_st == 407),
                     rate_limited=(last_st in (403, 429)),
@@ -1199,9 +1222,16 @@ class ProxySessionController:
         eff_code = status_code if status_code is not None else (last_st or None)
         eff_auth = auth_error or (eff_code == 407)
         eff_rl = rate_limited or (eff_code in (403, 429))
+        eff_ok = bool(success and not eff_auth and not eff_rl)
+        if not eff_ok and lease.proxy_id:
+            if lease.proxy_id not in self._failed_proxy_ids:
+                self._failed_proxy_ids.append(lease.proxy_id)
+                if len(self._failed_proxy_ids) > 50:
+                    self._failed_proxy_ids = self._failed_proxy_ids[-50:]
         self._client.report_health(
             lease.proxy_id,
-            success=bool(success and not eff_auth and not eff_rl),
+            success=eff_ok,
+            provider=self.provider,
             status_code=eff_code,
             rate_limited=eff_rl,
             auth_error=eff_auth,
@@ -1271,6 +1301,9 @@ class ProxySessionController:
             self._log("[PROXY] Pre-flight check FAIL (attempt %d/%d): %s" % (attempt, eff_attempts, last_err))
             if attempt < eff_attempts:
                 if not self.rotate(reason=f"preflight_fail:{attempt}"):
+                    break
+                if self._current_lease and self._current_lease.proxy_id in self._failed_proxy_ids:
+                    self._log("[PROXY] Proxy Guard returned already-failed ID (%s) -> het proxy khac trong pool." % self._current_lease.proxy_id)
                     break
         self.stop()
         self._log("[PROXY] Tat ca proxy deu loi -> tat proxy (none), chay direct.")
