@@ -401,7 +401,7 @@ if ($compExit -eq 0) {
 
 Write-Host "`n=== Setup complete ===" -ForegroundColor Green
 Write-Host "Next commands (run in Administrator PowerShell inside '$HelperDir'):" -ForegroundColor White
-$pyCmd = "`"$targetPy`""
+$pyCmd = "& `"$targetPy`""
 Write-Host "  cd `"$HelperDir`""
 Write-Host "  $pyCmd .\account_manager.py --create-account --count 30 --camoufox --tw"
 Write-Host "  $pyCmd .\account_manager.py --add-products --tw"
