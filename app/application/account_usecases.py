@@ -763,6 +763,7 @@ def add_products_batch(
     failed_cnt = 0
     cur_acc_email = ""
     bad_accounts = set()
+    auth_fail_counts = {}
 
     for idx, dev in enumerate(queue, 1):
         sn = normalize_sn(dev.sn)
@@ -816,6 +817,22 @@ def add_products_batch(
                         otp_timeout_sec=otp_timeout_sec,
                         otp_poll_interval=otp_poll_interval,
                     )
+                    if not ok_login and str(login_det or "").startswith("PAGE_ERROR_"):
+                        if callable(on_account_rotate):
+                            try:
+                                on_account_rotate(f"login_net_err:{c_email}")
+                            except Exception:
+                                pass
+                        _say(f"[WARN] Loi mang khi dang nhap {c_email} ({login_det}) -> thu lai 1 lan sau 3s...")
+                        time.sleep(3.0)
+                        ok_login, login_det = browser.login_account(
+                            c_email,
+                            c_pw,
+                            login_url=product_reg_url,
+                            otp_client=otp_client,
+                            otp_timeout_sec=otp_timeout_sec,
+                            otp_poll_interval=otp_poll_interval,
+                        )
                     if ok_login:
                         cur_acc_email = c_email
                         logged_in = True
@@ -828,8 +845,13 @@ def add_products_batch(
             _say(f"[{idx}/{len(queue)}] Dang ky SN={sn} MODEL={dev.model} CN={dev.cn} -> {cur_acc_email} ...")
             outcome, detail = browser.register_product(sn, cn=dev.cn, product_reg_url=product_reg_url)
             if outcome == "AUTH_REQUIRED":
+                auth_fail_counts[cur_acc_email] = auth_fail_counts.get(cur_acc_email, 0) + 1
+                if auth_fail_counts[cur_acc_email] >= 2:
+                    _say(f"[WARN] Tai khoan {cur_acc_email} bi AUTH_REQUIRED lien tiep -> bo qua tai khoan nay.")
+                    bad_accounts.add(cur_acc_email)
+                else:
+                    _say(f"[WARN] Phien dang nhap het han khi dang ky {sn} -> se dang nhap lai o luot tiep.")
                 cur_acc_email = ""
-                _say(f"[WARN] Phien dang nhap het han khi dang ky {sn} -> se dang nhap lai o luot tiep.")
                 failed_cnt += 1
                 continue
 

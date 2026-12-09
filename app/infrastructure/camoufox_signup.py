@@ -4,7 +4,12 @@
 import json
 import sys
 import time
+import urllib.parse
 from typing import Optional, Tuple
+
+
+def _url_path(url: str) -> str:
+    return (urllib.parse.urlparse(url or "").path or "").lower()
 
 
 DEFAULT_ASUS_SIGNUP_URL = "https://account.asus.com/en/signup.aspx"
@@ -545,24 +550,30 @@ class CamoufoxAsusAccountDriver:
 
         self.logout_current_account()
         page = self._page
-        # Always navigate to signin.aspx (not product_reg.aspx) so we never mistake an unauthenticated
-        # product_reg.aspx URL (before JS redirect) for an already-logged-in session.
-        lang_seg = "tw" if "/tw/" in (login_url or "").lower() else "vn"
-        signin_url = f"https://account.asus.com/{lang_seg}/signin.aspx"
-        try:
-            page.goto(signin_url, wait_until="domcontentloaded", timeout=35000)
-        except Exception as exc:
-            msg = str(exc)
-            if any(k in msg for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
-                return False, f"PAGE_ERROR_PROXY_FAILED: {msg}"
-            return False, f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
+        # Navigate to product_reg_url so ASUS issues the proper loginform.aspx?returnUrl=...&id=<appId>
+        # redirect (required for ASUS SSO to set the account.asus.com session cookie/aticket).
+        target_login_entry = (login_url or DEFAULT_ASUS_PRODUCT_REG_URL).strip()
+        goto_err = ""
+        for goto_try in range(3):
+            try:
+                page.goto(target_login_entry, wait_until="domcontentloaded", timeout=35000)
+                goto_err = ""
+                break
+            except Exception as exc:
+                goto_err = str(exc)
+                if goto_try < 2:
+                    time.sleep(2.0 * (goto_try + 1))
+        if goto_err:
+            if any(k in goto_err for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
+                return False, f"PAGE_ERROR_PROXY_FAILED: {goto_err}"
+            return False, f"PAGE_ERROR_CONNECTION_CLOSED: {goto_err}"
 
         # Wait for #txtMail and #txtPassword1 on signin/loginform
         deadline = time.time() + 25.0
         ready = False
         while time.time() < deadline:
-            cur_url = (page.url or "").lower()
-            if "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
+            cur_path = _url_path(page.url)
+            if any(k in cur_path for k in ("overview.aspx", "myproducts.aspx")) and "loginform" not in cur_path and "signin" not in cur_path:
                 return True, "already_logged_in"
             try:
                 has_login = page.evaluate(
@@ -636,11 +647,15 @@ class CamoufoxAsusAccountDriver:
 
         # Wait for redirect, OTP prompt, or login error
         otp_handled = False
-        wait_end = time.time() + 20.0
+        wait_end = time.time() + 25.0
         while time.time() < wait_end:
             time.sleep(0.6)
-            cur_url = (page.url or "").lower()
-            if "product_reg" in cur_url or "overview.aspx" in cur_url or "myproducts.aspx" in cur_url:
+            parsed_now = urllib.parse.urlparse(page.url or "")
+            cur_host = (parsed_now.hostname or "").lower()
+            cur_path = (parsed_now.path or "").lower()
+            if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "overview.aspx", "myproducts.aspx")) and "loginform" not in cur_path and "signin" not in cur_path:
+                time.sleep(1.2)
+                self._log(f"[CAMOUFOX] Login OK -> {page.url}")
                 return True, "logged_in"
             _, sso_st = self.probe_sso_state()
             if sso_st == "otp" and not otp_handled:
@@ -670,8 +685,12 @@ class CamoufoxAsusAccountDriver:
             if err_txt:
                 return False, f"LOGIN_FAILED: {err_txt}"
 
-        cur_url = (page.url or "").lower()
-        if "loginform" not in cur_url and "signin" not in cur_url:
+        parsed_end = urllib.parse.urlparse(page.url or "")
+        cur_host = (parsed_end.hostname or "").lower()
+        cur_path = (parsed_end.path or "").lower()
+        if cur_host == "account.asus.com" and "loginform" not in cur_path and "signin" not in cur_path and cur_path not in ("", "/"):
+            time.sleep(1.0)
+            self._log(f"[CAMOUFOX] Login OK -> {page.url}")
             return True, "logged_in"
         return False, f"LOGIN_TIMEOUT ({page.url})"
 
@@ -712,16 +731,16 @@ class CamoufoxAsusAccountDriver:
                     return "ERROR", f"PAGE_ERROR_PROXY_FAILED: {msg}"
                 return "ERROR", f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
 
-            cur_url = (page.url or "").lower()
-            if "loginform" in cur_url or "signin" in cur_url:
+            cur_path = _url_path(page.url)
+            if "loginform" in cur_path or "signin" in cur_path:
                 return "AUTH_REQUIRED", "Redirected to loginform"
 
             # Wait for SN input box on product_reg.aspx
             sn_sel = ""
             wait_sn_end = time.time() + 18.0
             while time.time() < wait_sn_end:
-                cur_url = (page.url or "").lower()
-                if "loginform" in cur_url or "signin" in cur_url:
+                cur_path = _url_path(page.url)
+                if "loginform" in cur_path or "signin" in cur_path:
                     return "AUTH_REQUIRED", "Redirected to loginform"
                 found = page.evaluate(
                     """() => {

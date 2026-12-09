@@ -46,16 +46,20 @@ python .\redeem_worker.py --status
 
 ---
 
-## 1. Prerequisites (Windows 11 x64)
+## 1. Prerequisites & Automated Setup (Windows 11 x64)
 
-1. **Administrator PowerShell**: `device_inject.py` opens `AsusMyASUS.exe` with `PROCESS_VM_READ | PROCESS_VM_WRITE` — run PowerShell **as Administrator**.
-2. **MyASUS App**: Installed from Microsoft Store, region set to HK/International, language Traditional Chinese (HK), signed in at least once to **Member Center -> Member Exclusive Coupons**.
-3. **WebView2 CDP (Recommended for Background Login/OTP/Ticket)**:
+1. **Administrator PowerShell**: `device_inject.py` opens `AsusMyASUS.exe` with `PROCESS_VM_READ | PROCESS_VM_WRITE` — run PowerShell **as Administrator** inside `myasus-googleai-helper\`.
+2. **One-Command Setup** (auto-installs Python 3.11 x64 if missing, installs `requirements.txt` including `requests`, `cryptography`, `camoufox`, downloads the Camoufox browser via `python -m camoufox fetch`, and verifies configs):
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\setup.ps1
+   ```
+3. **MyASUS App** (for Command 3 `redeem_worker.py`): Installed from Microsoft Store, region set to HK/International, language Traditional Chinese (HK), signed in at least once to **Member Center -> Member Exclusive Coupons**.
+4. **WebView2 CDP (Recommended for Background Login/OTP/Ticket)**:
    ```powershell
    reg add "HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v "*" /t REG_SZ /d "--remote-debugging-port=9222 --remote-allow-origins=*" /f
    ```
    Restart MyASUS once after adding the registry policy.
-4. **System Health Check (5 parallel probes)**:
+5. **System Health Check (5 parallel probes)**:
    ```powershell
    python .\account_manager.py --doctor
    ```
@@ -82,7 +86,7 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
     "enabled": false,
     "use_proxy_guard": true,
     "proxy_guard_url": "https://gateway.genrostore.com/custom/proxy-guard",
-    "country": "VN",
+    "country": "VN,US,JP,UK",
     "strategy": "dynamic_clean",
     "tag": "",
     "session_id": "",
@@ -92,25 +96,36 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
     "fallback_file": "",
     "rotate_per_device": false,
     "apply_system_proxy": true
+  },
+  "redis": {
+    "enabled": false,
+    "url": "",
+    "tls": true,
+    "prefix": "myasus",
+    "lock_ttl_sec": 300,
+    "worker_id": ""
   }
 }
 ```
 
-- Set `"enabled": true` to enable proxy routing automatically for both `redeem_worker.py` and `account_manager.py`.
+- Set `MYASUS_REDIS_URL` and `PROXY_GUARD_URL` in `config\.env` (loaded automatically by both `account_manager.py` and `redeem_worker.py`).
+- `"country": "VN,US,JP,UK"` enables **round-robin country rotation** across `VN -> US -> JP -> UK -> VN` on every `start()` / `rotate()`, automatically trying the next country if one pool is unavailable.
 - Any CLI flag (`--proxy-country`, `--proxy-strategy`, `--proxy`, `--proxy-file`) overrides `accounts_config.json`; pass `--no-proxy` to disable proxy for a single run.
-- When active, a stdlib `127.0.0.1` HTTP/CONNECT + SOCKS5 relay starts locally, handles upstream authentication without Windows credential popups, sets HKCU WinINET `ProxyServer` (bypassing `127.0.0.1` CDP `9222` and `gateway.genrostore.com`), and restores original Windows proxy settings on exit (`finally` + `atexit`).
+- **Pre-flight Proxy Check & Safe Fallback**: Before running, `start_and_verify()` probes both exit IP (`api.ipify.org`) and ASUS SSO (`https://account.asus.com/`) through the local relay, rotating dead nodes automatically; if all attempts fail, it turns off the proxy (`none`) and runs direct.
+- **Stale WinINET Cleanup**: Both CLIs automatically detect and clear any dead `127.0.0.1:<port>` WinINET proxy left behind after a `Ctrl+C` / crash. When using `--camoufox` or `--add-products`, proxy is applied at the Camoufox browser level without modifying Windows WinINET.
 
 ---
 
 ## 3. Proxy Guard Commands
 
 ```powershell
-# Verify Proxy Guard lease & live exit IP through local relay
-python .\redeem_worker.py --proxy-guard --proxy-country VN --proxy-strategy dynamic_clean --check-proxy
+# Verify Proxy Guard lease, live exit IP, and account.asus.com reachability
+python .\account_manager.py --proxy-guard --check-proxy
+python .\redeem_worker.py --proxy-guard --proxy-country VN,US,JP,UK --proxy-strategy dynamic_clean --check-proxy
 
 # Run with direct/fallback proxy or proxy list file (proxies.txt)
 python .\redeem_worker.py --proxy "http://user:pass@host:port" --check-proxy
-python .\redeem_worker.py --proxy-guard --proxy-file .\proxies.txt --proxy-country VN
+python .\redeem_worker.py --proxy-guard --proxy-file .\proxies.txt
 ```
 
 Supported Proxy Guard strategies: `dynamic_clean` (default), `lowest_failures`, `round_robin`, `sticky_session`, `random`.
@@ -118,14 +133,19 @@ Health telemetry (`success`, `407`, `429`/`403`) is reported automatically back 
 
 ---
 
-## 4. Account Pool & Product Management (`account_manager.py`)
+## 4. Account Pool & Product Registration (`account_manager.py`)
 
 ```powershell
 # View account pool & registered device counts (2 max/account)
 python .\account_manager.py --list
 
-# Pre-create 10 ASUS accounts via CDP/UIA + Gmail IMAP OTP (auto-saves without [Y/n] prompt)
-python .\account_manager.py --create-account --count 10 --proxy-guard --proxy-country VN
+# Command 1: Pre-create 30 ASUS accounts via Camoufox (Taiwan signup + Gmail IMAP 6-box OTP)
+python .\account_manager.py --create-account --count 30 --camoufox --tw
+# (Optional: add --proxy-guard for browser-level Proxy Guard, --signup-url <url>, or --headless)
+
+# Command 2: Batch-register unregistered SNs from devices.txt (+ Redis) via Camoufox
+python .\account_manager.py --add-products --tw
+# (Optional: --limit 10, --devices devices.txt, --proxy-guard, --no-redis)
 
 # Add an existing ASUS account manually
 python .\account_manager.py --add user@example.com --password "YourPassword"
@@ -138,6 +158,8 @@ python .\account_manager.py --account user@example.com --delete-all-products --k
 python .\account_manager.py --account user@example.com --delete-all-products --keep-sn W1N0CV13Z92305E
 ```
 
+- `--create-account --camoufox --tw` automatically detects validation/form errors (`email格式錯誤`, `ParameterIsRequired`, etc.), resets cookies/page (`about:blank` -> `signup.aspx`), retries cleanly, and fills 6-box Gmail IMAP OTPs.
+- `--add-products --tw` logs into each account with free slots (`< max_devices`) via `signin.aspx`, registers SNs on `product_reg.aspx`, reads the exact `ProductApi/RegProduct` JSON response (`StatusCode=0` -> `registered`, `StatusCode=3` -> `other_account`), updates `device_state.json` + `accounts.json`, and syncs `myasus:devices` + `myasus:state` with Upstash Redis.
 - Deleting non-redeemed SNs resets them to `new` in `device_state.json`.
 - Deleting already-`redeemed` SNs keeps `status: "redeemed"` and the offer link cached while clearing the old account binding so `redeem_worker.py` never re-registers them on another account.
 
@@ -145,27 +167,35 @@ python .\account_manager.py --account user@example.com --delete-all-products --k
 
 ## 5. Fast Batch Redeem (`redeem_worker.py`)
 
-### Recommended Single-PC Fast Run
-1. Pre-create accounts beforehand (`account_manager.py --create-account --count 10 --proxy-guard`) so `redeem_worker.py` does not pause mid-batch for OTP registration.
-2. Run `redeem_worker.py` in an **Administrator PowerShell**:
+### Recommended Single-PC / Multi-VM Fast Run
+1. Pre-create accounts beforehand (`account_manager.py --create-account --count 30 --camoufox --tw`) — `redeem_worker.py` does **not** create new accounts inline.
+2. *(Recommended)* Pre-register SNs beforehand (`account_manager.py --add-products --tw`) so `redeem_worker.py` skips registration (`skip_reg=True`) and goes straight to claiming offers.
+3. Run `redeem_worker.py` in an **Administrator PowerShell**:
    ```powershell
-   python .\redeem_worker.py --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
+   python .\redeem_worker.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
    ```
-   - `device_inject.py daemon` stays resident throughout the batch, caching the `MemProc` handle and `UserCenterPluginModel` pointers so subsequent devices inject in milliseconds without rescanning memory (automatically relaunching MyASUS via `--launch` if the interactive PID exits while a protected zombie PID lingers).
+   - `device_inject.py daemon` stays resident throughout the batch, caching the `MemProc` handle and `UserCenterPluginModel` pointers so subsequent devices inject in milliseconds without rescanning memory.
    - Runnable devices are grouped by `(account, sub)` (`pro` together, `plus` together) to minimize tab switching.
 
-### Multi-VM / Multi-PC Sharding (`--shard K/N`)
-One Windows desktop session runs one `AsusMyASUS.exe` UI instance, so run parallel workers across separate VMs/PCs using `--shard K/N` and separate `accounts.json` files:
+### Upstash Redis Online Multi-VM Coordination (Recommended)
+Set `MYASUS_REDIS_URL` in `config\.env` on every VM:
+- `python .\redeem_worker.py --push-devices`: Push local `devices.txt` to `myasus:devices` so all other VMs pull new SNs automatically.
+- `python .\redeem_worker.py --check-redis`: Verify TLS connection and `myasus:state` entry count.
+- `python .\redeem_worker.py --watch-redis`: Keep polling Redis every 15s for newly pushed devices once the queue empties.
+- Each worker atomically claims SNs via `SET NX EX` locks so two VMs never process the same SN simultaneously.
+
+### Offline Multi-VM Sharding (`--shard K/N`)
+If not using Redis, split `devices.txt` across separate VMs/PCs using `--shard K/N`:
 
 ```powershell
 # VM 1 (processes 1/3 of devices.txt)
-python .\redeem_worker.py --shard 1/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+python .\redeem_worker.py --shard 1/3 --proxy-guard --device-delay 3 --post-reg-wait 5
 
 # VM 2 (processes 2/3 of devices.txt)
-python .\redeem_worker.py --shard 2/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+python .\redeem_worker.py --shard 2/3 --proxy-guard --device-delay 3 --post-reg-wait 5
 
 # VM 3 (processes 3/3 of devices.txt)
-python .\redeem_worker.py --shard 3/3 --proxy-guard --proxy-country VN --device-delay 3 --post-reg-wait 5
+python .\redeem_worker.py --shard 3/3 --proxy-guard --device-delay 3 --post-reg-wait 5
 ```
 
 ### Other Useful Flags
