@@ -65,28 +65,77 @@ if ($isAdmin) {
 
 # 2. Find or install Python
 Step "2/6 Checking Python (3.10+ 64-bit recommended)"
+function Test-RealPython([string]$exe) {
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe)) { return $null }
+    try {
+        $prev = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        $out = & $exe -c "import sys; print(sys.executable)" 2>$null
+        $rc = $LASTEXITCODE
+        $ErrorActionPreference = $prev
+        if ($rc -eq 0 -and $out) {
+            $resolved = ($out | Select-Object -Last 1).ToString().Trim()
+            if ($resolved -and (Test-Path -LiteralPath $resolved)) { return $resolved }
+            return $exe
+        }
+    } catch {}
+    return $null
+}
+
 function Find-PythonExe {
-    $cmd = Get-Command python -ErrorAction SilentlyContinue
-    if ($cmd -and $cmd.Source -notmatch 'WindowsApps\\python\.exe$') {
-        return $cmd.Source
+    foreach ($name in @('python', 'python3')) {
+        $cmd = Get-Command $name -ErrorAction SilentlyContinue
+        if ($cmd) {
+            $ok = Test-RealPython $cmd.Source
+            if ($ok) { return $ok }
+        }
     }
     $pyLauncher = Get-Command py -ErrorAction SilentlyContinue
     if ($pyLauncher) {
         try {
+            $prev = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
             $exe = & py -3 -c "import sys; print(sys.executable)" 2>$null
-            if ($exe -and (Test-Path $exe)) { return $exe.Trim() }
+            $rc = $LASTEXITCODE
+            $ErrorActionPreference = $prev
+            if ($rc -eq 0 -and $exe) {
+                $ok = Test-RealPython ($exe | Select-Object -Last 1).ToString().Trim()
+                if ($ok) { return $ok }
+            }
         } catch {}
     }
-    $candidates = @(
-        "$env:LOCALAPPDATA\Programs\Python\Python312\python.exe",
-        "$env:LOCALAPPDATA\Programs\Python\Python311\python.exe",
-        "$env:LOCALAPPDATA\Programs\Python\Python310\python.exe",
-        "$env:ProgramFiles\Python312\python.exe",
-        "$env:ProgramFiles\Python311\python.exe",
-        "$env:ProgramFiles\Python310\python.exe"
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path $c) { return $c }
+
+    $candidates = @()
+    foreach ($ver in @('314', '313', '312', '311', '310')) {
+        $candidates += @(
+            "$env:LOCALAPPDATA\Programs\Python\Python$ver\python.exe",
+            "$env:ProgramFiles\Python$ver\python.exe",
+            "C:\Python$ver\python.exe"
+        )
+    }
+    # Also scan other local user profiles (common when running PowerShell as a separate Administrator account)
+    try {
+        $userPy = Get-ChildItem "C:\Users\*\AppData\Local\Programs\Python\Python3*\python.exe" -ErrorAction SilentlyContinue |
+            Sort-Object FullName -Descending |
+            Select-Object -ExpandProperty FullName
+        if ($userPy) { $candidates += $userPy }
+    } catch {}
+    # Also check Windows Registry PythonCore InstallPath
+    foreach ($regRoot in @('HKCU:\Software\Python\PythonCore', 'HKLM:\Software\Python\PythonCore')) {
+        if (Test-Path $regRoot) {
+            foreach ($sub in (Get-ChildItem $regRoot -ErrorAction SilentlyContinue | Sort-Object PSChildName -Descending)) {
+                $ip = Join-Path $sub.PSPath 'InstallPath'
+                if (Test-Path $ip) {
+                    $pDir = (Get-ItemProperty $ip -ErrorAction SilentlyContinue).'(default)'
+                    if ($pDir) { $candidates += (Join-Path $pDir 'python.exe') }
+                }
+            }
+        }
+    }
+
+    foreach ($c in ($candidates | Select-Object -Unique)) {
+        $ok = Test-RealPython $c
+        if ($ok) { return $ok }
     }
     return $null
 }
@@ -230,18 +279,40 @@ if ((Test-Path $kvLocal) -or (Test-Path $kvParent)) {
     Warn "Optional probe config kv_extract.json missing (UI worker still works without it; see kv_extract.example.json if needed)"
 }
 
+$eligConfig = Join-Path $HelperDir 'config\eligible_models.json'
 $eligLocal = Join-Path $HelperDir 'eligible_models.json'
 $eligParent = Join-Path $ParentDir 'eligible_models.json'
-if (Test-Path $eligLocal) {
+if (Test-Path $eligConfig) {
+    Ok "eligible_models.json present ($eligConfig)"
+} elseif (Test-Path $eligLocal) {
     Ok "eligible_models.json present ($eligLocal)"
 } elseif (Test-Path $eligParent) {
     Ok "eligible_models.json present ($eligParent)"
 } elseif (-not $CheckOnly) {
     Write-Host "  Fetching eligible_models.json from ASUS CDN..."
-    $eligExit = Invoke-Native { & $targetPy -c "import urllib.request; raw=urllib.request.urlopen('https://dlcdnwebimgs.asus.com/files/media/202607/19800b40-fe82-4c4d-b0c7-96b2e9af5ff9/model.json', timeout=10).read(); open(r'$eligLocal','wb').write(raw)" }
-    if ($eligExit -eq 0 -and (Test-Path $eligLocal)) { Ok "Downloaded eligible_models.json" } else { Warn "Could not download eligible_models.json (check network)" }
+    $eligTarget = if (Test-Path (Join-Path $HelperDir 'config')) { $eligConfig } else { $eligLocal }
+    $eligExit = Invoke-Native { & $targetPy -c "import urllib.request; raw=urllib.request.urlopen('https://dlcdnwebimgs.asus.com/files/media/202607/19800b40-fe82-4c4d-b0c7-96b2e9af5ff9/model.json', timeout=10).read(); open(r'$eligTarget','wb').write(raw)" }
+    if ($eligExit -eq 0 -and (Test-Path $eligTarget)) { Ok "Downloaded eligible_models.json -> $eligTarget" } else { Warn "Could not download eligible_models.json (check network)" }
 } else {
     Warn "eligible_models.json missing"
+}
+
+$accCfg = Join-Path $HelperDir 'config\accounts_config.json'
+$accCfgExample = Join-Path $HelperDir 'config\accounts_config.example.json'
+if (Test-Path $accCfg) {
+    Ok "accounts_config.json present ($accCfg)"
+} elseif (-not $CheckOnly -and (Test-Path $accCfgExample)) {
+    Copy-Item $accCfgExample $accCfg
+    Warn "Created $accCfg from example - fill in Gmail IMAP & proxy settings"
+} else {
+    Warn "config\accounts_config.json missing"
+}
+
+$camOk = (Invoke-Native { & $targetPy -c "import camoufox" 2>$null }) -eq 0
+if ($camOk) {
+    Ok "camoufox installed (ready for --create-account --camoufox and --add-products)"
+} else {
+    Warn "camoufox not installed yet (optional for redeem_worker.py; required for --camoufox / --add-products: pip install -U camoufox && python -m camoufox fetch)"
 }
 
 # 6. Stale runtime cleanup & syntax check
@@ -294,13 +365,9 @@ if ($compExit -eq 0) {
 
 Write-Host "`n=== Setup complete ===" -ForegroundColor Green
 Write-Host "Next commands (run in Administrator PowerShell inside '$HelperDir'):" -ForegroundColor White
-if ($CreateVenv -and (Test-Path (Join-Path $VenvDir 'Scripts\python.exe'))) {
-    $pyCmd = "`"$targetPy`""
-} else {
-    $pyCmd = "python"
-}
-$inputArg = if (Test-Path $devicesLocal) { ".\devices.txt" } else { "..\devices.txt" }
+$pyCmd = "`"$targetPy`""
 Write-Host "  cd `"$HelperDir`""
-Write-Host "  $pyCmd .\redeem_worker.py --status"
-Write-Host "  $pyCmd .\redeem_worker.py --input $inputArg"
+Write-Host "  $pyCmd .\account_manager.py --create-account --count 30 --camoufox --tw"
+Write-Host "  $pyCmd .\account_manager.py --add-products --tw"
+Write-Host "  $pyCmd .\redeem_worker.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8"
 exit 0

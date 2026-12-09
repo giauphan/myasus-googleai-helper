@@ -1,4 +1,79 @@
-# MyASUS × Google AI 資格助手
+# MyASUS × Google AI Helper
+
+> **Scope:** Windows 10/11 x64 with Microsoft Store **MyASUS** installed (region = HK/International, language = Traditional Chinese HK) for offer claiming, plus **Camoufox** for standalone ASUS account creation and product registration.
+> See [WORKFLOW_GUIDE.md](WORKFLOW_GUIDE.md) for the full multi-VM, Proxy Guard, and Redis reference.
+
+## Quick Setup (New Windows PC)
+
+Open PowerShell **as Administrator** inside `myasus-googleai-helper\`:
+
+### 1. Base Environment & Python Dependencies
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup.ps1
+```
+*(Or double-click `setup.bat`. Requires 64-bit Python 3.10+.)*
+
+### 2. Install Camoufox (for Account Creation & Product Registration)
+```powershell
+pip install -U camoufox
+python -m camoufox fetch
+```
+
+### 3. Configure `config\`
+1. Copy `config\accounts_config.example.json` -> `config\accounts_config.json` and fill in:
+   - `gmail_user`, `gmail_app_password` (16-char Google App Password for IMAP OTP)
+   - `email_domain`, `email_prefix`, `default_account_password`
+   - `proxy` settings (default round-robin `"country": "VN,US,JP,UK"`)
+2. Copy `config\.env.example` -> `config\.env` and fill in:
+   - `MYASUS_REDIS_URL` (Upstash Redis TLS URL for multi-VM sync)
+   - `PROXY_GUARD_URL` (Toolcase Gateway Proxy Guard URL)
+3. *(Optional)* Enable WebView2 CDP for background MyASUS login/OTP/ticket capture, then restart MyASUS once:
+   ```powershell
+   reg add "HKCU\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments" /v "*" /t REG_SZ /d "--remote-debugging-port=9222 --remote-allow-origins=*" /f
+   ```
+
+### 4. Verify Setup
+```powershell
+python .\account_manager.py --doctor
+python .\account_manager.py --proxy-guard --check-proxy
+python .\redeem_worker.py --check-redis
+```
+
+## 3 Separate Commands (Workflow)
+
+```powershell
+# 1) Create ASUS accounts via Camoufox (with Gmail IMAP 6-box OTP)
+python .\account_manager.py --create-account --count 30 --camoufox --tw
+
+# 2) Register SNs from devices.txt to accounts via Camoufox (syncs device_state.json + Redis)
+python .\account_manager.py --add-products --tw
+
+# 3) Claim Google AI offers in MyASUS (skips already-registered SNs)
+python .\redeem_worker.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8
+```
+
+- Push updated `devices.txt` to Redis for all worker VMs: `python .\redeem_worker.py --push-devices`
+- Check progress: `python .\redeem_worker.py --status`
+- Add `--proxy-guard` to Command 1 or 2 to route Camoufox through the local Proxy Guard relay (`VN,US,JP,UK` round-robin; falls back to direct if all proxies fail).
+
+## Project Structure & Components
+
+| Path | Role |
+|---|---|
+| `account_manager.py` | CLI entrypoint for `--create-account` (Camoufox/MyASUS), `--add-products` (Camoufox), `--list`, `--doctor`, `--list-products` / `--delete-product`, and `--check-proxy` |
+| `redeem_worker.py` | Batch offer-claim worker (`device_inject` watch + MyASUS UIA/CDP + Proxy Guard + Upstash Redis sync) |
+| `device_inject.py` | **Memory injection engine v2**: patches `CurrentDeviceSN` / `CurrentDeviceModel` .NET String pointers in `AsusMyASUS.exe` |
+| `asus_googleai_oneclick.py` | One-click helper to switch MyASUS region to HK and check eligibility |
+| `myasus_protocol.py` | Direct protocol probe (`ActivityList`, `Content.jwt`) |
+| `app/` | Modular layers (`domain/`, `application/`, `infrastructure/`, `presentation/`): Camoufox driver, WebView2 CDP, PowerShell UIA, Proxy Guard relay, Redis sync, Gmail IMAP OTP |
+| `config/` | Runtime configuration: `accounts_config.json`, `accounts.json`, `.env`, `eligible_models.json`, `kv_extract.example.json` |
+| `devices.txt` | Input device list (`sn,model,cn`) |
+| `setup.ps1` / `setup.bat` | Portable Windows environment setup & verification scripts |
+| `WORKFLOW_GUIDE.md` | Full operator guide (Proxy Guard, Redis multi-VM sharding, troubleshooting) |
+
+---
+
+## Original Technical Reference (MyASUS v2 Injection & Protocol)
 
 > **適用範圍**：本工具只用於 **ASUS（華碩）主板 / 華碩整機**，且已安裝並登入 Microsoft Store 版 MyASUS。
 > MyASUS 讀設備資訊依賴 ASUS System Control Interface 驅動與 ASUSTeK WMI/ACPI 接口，非華碩硬件取不到序號與機型，
@@ -11,16 +86,6 @@
 2. **介面語言 = 繁體中文（香港）** — 否則 `RegionCode` 取到 `en`，`GetPromotion` 直接 NullReference，
    `GoProValidate` 返回空 body，日誌只寫「JSON 字符串無效」，看起來像「沒券」
 3. **已登入華碩帳號** — 未登入時同一個接口也是空響應
-
-## 元件
-
-| 檔案 | 作用 |
-|---|---|
-| `asus_googleai_oneclick.py` | 一鍵腳本：切地區 → 重啟 App → 導航到優惠券 → 讀日誌出 Result。注入交給下面的引擎 |
-| `device_inject.py` | **注入引擎 v2**：定位 `UserCenterPluginModel`，換 `CurrentDeviceSN / CurrentDeviceModel` 的引用指針，持續校準 |
-| `myasus_protocol.py` | 協議客戶端：直接調 `ActivityList` 查券類型（Pro/Plus），可選 `Member/Token` 與 `Redeem` |
-| `redeem_worker.py` | 兌換 worker：循環點 Redeem → 填 Check Number → 等結果 → 抓激活鏈接存檔 |
-| `kv_extract.example.json` | 協議客戶端要用的 KVBox 模板；真實檔案叫 `kv_extract.json`，`.gitignore` 已擋住 |
 
 ## 用法
 
@@ -251,11 +316,12 @@ python redeem_worker.py --cn FLD7 --ps1-only           # 只吐出 ps1，自己�
 
 ## 環境
 
-* Windows 10/11
+* Windows 10/11 (64-bit)
 * Microsoft Store 版 MyASUS（測試版本 4.0.82.0，登入過一次）
-* Python 3.8+（源碼版）；打包版不需要
+* Python 3.10+ (64-bit)
+* Camoufox (`pip install -U camoufox` + `python -m camoufox fetch`) 用於 `--create-account --camoufox` 與 `--add-products`
 * 協議探針額外需要 `requests`、`cryptography`
-* 能訪問 asus.com 的網路（香港節點更穩）
+* 能訪問 asus.com 的網路（或配置 Proxy Guard `VN,US,JP,UK`）
 
 ## 協議層要用的密鑰
 
