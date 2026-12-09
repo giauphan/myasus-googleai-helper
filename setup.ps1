@@ -35,11 +35,12 @@ function Warn([string]$msg) { Write-Host "  [WARN] $msg" -ForegroundColor Yellow
 function Fail([string]$msg) { Write-Host "  [FAIL] $msg" -ForegroundColor Red }
 function Invoke-Native([scriptblock]$Cmd) {
     # PowerShell 5.1 turns native stderr warnings (e.g. pip upgrade notices) into terminating errors under Stop.
+    # Pipe stdout to Out-Host so the function returns ONLY the integer exit code.
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        & $Cmd
-        return $LASTEXITCODE
+        & $Cmd | Out-Host
+        return [int]$LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
     }
