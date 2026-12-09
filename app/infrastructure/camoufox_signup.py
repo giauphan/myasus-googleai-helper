@@ -7,9 +7,9 @@ import time
 from typing import Optional, Tuple
 
 
-DEFAULT_ASUS_SIGNUP_URL = "https://account.asus.com/vn/signup.aspx"
+DEFAULT_ASUS_SIGNUP_URL = "https://account.asus.com/en/signup.aspx"
 TW_ASUS_SIGNUP_URL = "https://account.asus.com/tw/signup.aspx"
-DEFAULT_ASUS_PRODUCT_REG_URL = "https://account.asus.com/vn/product_reg.aspx"
+DEFAULT_ASUS_PRODUCT_REG_URL = "https://account.asus.com/en/product_reg.aspx"
 TW_ASUS_PRODUCT_REG_URL = "https://account.asus.com/tw/product_reg.aspx"
 
 
