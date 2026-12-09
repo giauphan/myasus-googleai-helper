@@ -219,10 +219,15 @@ class CamoufoxAsusAccountDriver:
             val_err = page.evaluate(
                 """() => {
                   const t = (document.body && document.body.innerText) ? document.body.innerText : '';
-                  return /請輸入電子郵件|密碼不符合規範|兩次輸入不一致|ParameterIsRequired/i.test(t);
+                  return /請輸入電子郵件|email格式錯誤|格式錯誤|密碼不符合規範|兩次輸入不一致|ParameterIsRequired/i.test(t);
                 }"""
             )
-            if not val_err:
+            mail_now = ""
+            try:
+                mail_now = (page.locator("#txtMail").first.input_value(timeout=2000) or "").strip()
+            except Exception:
+                mail_now = ""
+            if not val_err and mail_now.lower() == (email_addr or "").strip().lower():
                 break
 
         time.sleep(0.6)
