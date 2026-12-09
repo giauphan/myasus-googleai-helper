@@ -765,63 +765,72 @@ class CamoufoxAsusAccountDriver:
         page.on("response", _on_resp)
         try:
             try:
-                page.goto(product_reg_url, wait_until="domcontentloaded", timeout=35000)
+                page.goto(product_reg_url, wait_until="load", timeout=35000)
             except Exception as exc:
                 msg = str(exc)
                 if any(k in msg for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
                     return "ERROR", f"PAGE_ERROR_PROXY_FAILED: {msg}"
                 return "ERROR", f"PAGE_ERROR_CONNECTION_CLOSED: {msg}"
 
+            # Give ASUS SPA/client-side redirects (e.g. -> registerform.aspx) time to settle before locating inputs
+            time.sleep(2.2)
             cur_path = _url_path(page.url)
             if "loginform" in cur_path or "signin" in cur_path:
                 return "AUTH_REQUIRED", "Redirected to loginform"
+            self._log(f"[CAMOUFOX] product_reg loaded -> {page.url}")
 
-            # Wait for SN input box on product_reg.aspx
+            # Wait for SN input box on product_reg / registerform
             sn_sel = ""
             wait_sn_end = time.time() + 18.0
             while time.time() < wait_sn_end:
                 cur_path = _url_path(page.url)
                 if "loginform" in cur_path or "signin" in cur_path:
                     return "AUTH_REQUIRED", "Redirected to loginform"
-                found = page.evaluate(
-                    """() => {
-                      const isVis = (el) => {
-                        if (!el) return false;
-                        const r = el.getBoundingClientRect();
-                        return r.width > 40 && r.height > 12 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
-                      };
-                      const cands = Array.from(document.querySelectorAll('input')).filter(el => {
-                        if (el.disabled || el.readOnly) return false;
-                        const t = (el.type || 'text').toLowerCase();
-                        if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'password', 'search'].includes(t)) return false;
-                        const meta = (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '');
-                        if (/search|尋找|tìm kiếm/i.test(meta)) return false;
-                        return isVis(el);
-                      });
-                      const best = cands.find(el => /serial|sê-?ri|序號|sn/i.test(
-                        (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')
-                      )) || cands[0];
-                      if (!best) return '';
-                      if (best.id) return '#' + best.id;
-                      if (best.name) return 'input[name="' + best.name + '"]';
-                      best.setAttribute('data-myasus-sn', '1');
-                      return 'input[data-myasus-sn="1"]';
-                    }"""
-                ) or ""
+                try:
+                    found = page.evaluate(
+                        """() => {
+                          const isVis = (el) => {
+                            if (!el) return false;
+                            const r = el.getBoundingClientRect();
+                            return r.width > 40 && r.height > 12 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                          };
+                          const cands = Array.from(document.querySelectorAll('input')).filter(el => {
+                            if (el.disabled || el.readOnly) return false;
+                            const t = (el.type || 'text').toLowerCase();
+                            if (['hidden', 'checkbox', 'radio', 'submit', 'button', 'password', 'search'].includes(t)) return false;
+                            const meta = (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '');
+                            if (/search|尋找|tìm kiếm/i.test(meta)) return false;
+                            return isVis(el);
+                          });
+                          const best = cands.find(el => /serial|sê-?ri|序號|sn/i.test(
+                            (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.id || '') + ' ' + (el.getAttribute('aria-label') || '')
+                          )) || cands[0];
+                          if (!best) return '';
+                          if (best.id) return '#' + best.id;
+                          if (best.name) return 'input[name="' + best.name + '"]';
+                          best.setAttribute('data-myasus-sn', '1');
+                          return 'input[data-myasus-sn="1"]';
+                        }"""
+                    ) or ""
+                except Exception:
+                    found = ""
                 if found:
                     sn_sel = found
                     break
                 time.sleep(0.5)
 
             if not sn_sel:
-                return "ERROR", "Khong tim thay o nhap Serial Number tren product_reg.aspx"
+                return "ERROR", f"Khong tim thay o nhap Serial Number tren {page.url}"
 
-            loc_sn = page.locator(sn_sel).first
-            loc_sn.scroll_into_view_if_needed(timeout=5000)
-            loc_sn.click(timeout=5000)
-            loc_sn.fill("", timeout=3000)
-            loc_sn.press_sequentially(sn.strip().upper(), delay=20, timeout=15000)
-            page.keyboard.press("Tab")
+            try:
+                loc_sn = page.locator(sn_sel).first
+                loc_sn.scroll_into_view_if_needed(timeout=8000)
+                loc_sn.click(timeout=5000)
+                loc_sn.fill("", timeout=3000)
+                loc_sn.press_sequentially(sn.strip().upper(), delay=20, timeout=15000)
+                page.keyboard.press("Tab")
+            except Exception as exc:
+                return "ERROR", f"Dien SN ({sn_sel}) loi tren {page.url}: {exc}"
             time.sleep(1.8)
 
             # Fill Check Number if the page displays a CheckNum input
