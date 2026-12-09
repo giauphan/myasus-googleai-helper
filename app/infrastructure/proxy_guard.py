@@ -1168,19 +1168,22 @@ class ProxySessionController:
 
     def _pick_lease(self, session_override: str = "") -> Tuple[Optional[ProxyLease], str]:
         if self._client is not None:
-            targets = self.countries if self.countries else [""]
+            targets = list(self.countries) if self.countries else [""]
             n = len(targets)
             start_idx = self._country_idx % n
             self._country_idx += 1
+            # Build ordered candidate list for this pick, plus "" (any country) fallback at the end if specific countries fail
+            ordered_targets = [targets[(start_idx + off) % n] for off in range(n)]
+            if "" not in ordered_targets:
+                ordered_targets.append("")
             last_detail = ""
-            for offset in range(n):
-                idx = (start_idx + offset) % n
-                target_country = targets[idx]
-                if offset > 0:
-                    self._country_idx = idx + 1
+            for step_i, target_country in enumerate(ordered_targets):
+                if step_i > 0:
+                    if step_i < n:
+                        self._country_idx = (start_idx + step_i + 1) % n
                     self._log("[PROXY] Trying next round-robin country: %s" % (target_country or "any"))
-                # Skip proxies belonging to an already-failed host family / IP range
-                for _skip in range(4):
+                # Skip up to 2 proxies belonging to an already-failed host family / IP range per country
+                for _skip in range(2):
                     lease, detail = self._client.lease_next(
                         country=target_country,
                         strategy=self.strategy,
@@ -1199,7 +1202,6 @@ class ProxySessionController:
                         self._log("[PROXY] Skipping blocked IP/host range: %s (family=%s)" % (lease.proxy_id, _host_family(lease.host)))
                         if lease.proxy_id not in self._failed_proxy_ids:
                             self._failed_proxy_ids.append(lease.proxy_id)
-                        self._client.report_health(lease.proxy_id, success=False, provider=self.provider)
                         last_detail = f"blocked range {_host_family(lease.host)}"
                         continue
                     return lease, "proxy_guard"
@@ -1213,7 +1215,7 @@ class ProxySessionController:
             return lease, lease.source
         return None, "no_proxy"
 
-    def start(self) -> bool:
+    def start(self, *, defer_system_proxy: bool = False) -> bool:
         if self._disabled_for_session:
             return False
         lease, src = self._pick_lease()
@@ -1224,9 +1226,11 @@ class ProxySessionController:
         self._relay.set_lease(lease)
         port = self._relay.start()
         self._started = True
-        if self.apply_system_proxy:
+        if self.apply_system_proxy and not defer_system_proxy:
             ok_sys = self._win_proxy.apply(f"127.0.0.1:{port}", bypass_hosts=self._bypass_hosts)
             sys_tag = f"WinINET=127.0.0.1:{port}" if ok_sys else "WinINET=FAILED"
+        elif self.apply_system_proxy and defer_system_proxy:
+            sys_tag = "WinINET=pending_verify"
         else:
             sys_tag = "WinINET=disabled"
         self._log(
@@ -1235,16 +1239,35 @@ class ProxySessionController:
         )
         return True
 
-    def rotate(self, reason: str = "", session_id: str = "") -> bool:
+    def rotate(self, reason: str = "", session_id: str = "", *, mark_failed: bool = False) -> bool:
         if self._disabled_for_session:
             return False
         if not self._started:
             return self.start()
+        reason_low = (reason or "").strip().lower()
+        is_fail_reason = bool(
+            mark_failed
+            or reason_low.startswith(("login_fail", "login_net_err", "rate_limit", "form_err", "preflight_fail", "auth_fail", "proxy_err"))
+        )
         # Flush any recorded stats for the previous lease before rotating.
         prev = self._current_lease
+        if prev is not None and is_fail_reason:
+            self._mark_lease_failed(prev)
         if prev is not None and self._client is not None and prev.source in ("proxy_guard", "module_proxy"):
             fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
-            if fwd > 0 or last_st in (403, 407, 429):
+            if is_fail_reason:
+                self._client.report_health(
+                    prev.proxy_id,
+                    success=False,
+                    provider=self.provider,
+                    status_code=(last_st or None),
+                    auth_error=(last_st == 407),
+                    rate_limited=("rate_limit" in reason_low or last_st in (403, 429)),
+                    forwarded_requests=fwd,
+                    bytes_tx=tx,
+                    bytes_rx=rx,
+                )
+            elif fwd > 0 or last_st in (403, 407, 429):
                 self._client.report_health(
                     prev.proxy_id,
                     success=(last_st not in (403, 407, 429)),
@@ -1343,8 +1366,8 @@ class ProxySessionController:
         return True, ip_body
 
     def start_and_verify(self, *, max_attempts: Optional[int] = None) -> Tuple[bool, str]:
-        """Start proxy session and verify exit IP + ASUS SSO reachability; rotate on dead proxy, or stop (none) if all fail."""
-        if not self.start():
+        """Start proxy session and verify exit IP + ASUS SSO reachability; only apply WinINET after PASS."""
+        if not self.start(defer_system_proxy=True):
             self._disabled_for_session = True
             self._log("[PROXY] Khong lay duoc proxy nao -> tat proxy (none), chay direct.")
             return False, "khong lay duoc proxy nao"
@@ -1358,6 +1381,9 @@ class ProxySessionController:
                     ok_ip = False
                     ip_res = f"exit IP subnet {sub}.0/24 already failed"
                 else:
+                    if self.apply_system_proxy:
+                        ok_sys = self._win_proxy.apply(f"127.0.0.1:{self._relay.port}", bypass_hosts=self._bypass_hosts)
+                        self._log("[PROXY] WinINET applied: %s" % (f"127.0.0.1:{self._relay.port}" if ok_sys else "FAILED"))
                     self._log("[PROXY] Pre-flight check PASS (attempt %d/%d): %s" % (attempt, eff_attempts, ip_res))
                     return True, ip_res
             last_err = ip_res or "verify failed"

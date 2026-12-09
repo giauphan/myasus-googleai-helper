@@ -540,6 +540,7 @@ class AccountSwitcher:
                 "[WARN] Khong the tu dong dang nhap tai khoan cu '%s' sau khi da click that (%s) -> bo qua SN=%s."
                 % (owner, ui_detail or "timeout", sn)
             )
+            self._notify_account_rotate("login_fail:%s" % owner)
             self._skipped_owners.add(owner)
             return normalize_email(self.ui.probe_current_account()), False
 
@@ -595,6 +596,7 @@ class AccountSwitcher:
                     "[WARN] Khong the tu dong dang nhap tai khoan '%s' sau khi da click that (%s) -> chuyen sang tao tai khoan moi."
                     % (c_email, ui_detail or "timeout")
                 )
+                self._notify_account_rotate("login_fail:%s" % c_email)
             else:
                 self.logger.log(
                     "[WARN] Tai khoan '%s' chua co mat khau trong accounts.json -> chuyen sang tao tai khoan moi."
@@ -861,6 +863,11 @@ def add_products_batch(
                         cur_acc_email = c_email
                         logged_in = True
                         break
+                    if callable(on_account_rotate):
+                        try:
+                            on_account_rotate(f"login_fail:{c_email}")
+                        except Exception:
+                            pass
                     _say(f"[WARN] Dang nhap {c_email} that bai ({login_det}) -> thu tai khoan ke tiep.")
                     bad_accounts.add(c_email)
                 if not logged_in:
