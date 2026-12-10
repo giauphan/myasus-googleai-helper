@@ -1924,9 +1924,15 @@ if ($probeAccountOnly) {
       }
     }
     $rlProbePat = '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts'
+    $otpExpPat = '您的驗證碼已過期|驗證碼已過期|請重新申請新的驗證碼|verification code.*expired|code has expired|đã hết hạn'
     $probeRawTxt = (Names $wRaw) -join ' | '
     if ($probeRawTxt -match $rlProbePat) {
       Log 'UI_DETAIL=sso:rate_limit'
+      Log 'CURRENT_ACCOUNT='
+      exit 0
+    }
+    if ($probeRawTxt -match $otpExpPat) {
+      Log 'UI_DETAIL=sso:otp_expired'
       Log 'CURRENT_ACCOUNT='
       exit 0
     }
@@ -2656,9 +2662,13 @@ class PowerShellMyAsusUiDriver:
             return acct, "none"
         if detail == "sso:rate_limit":
             return "", "rate_limit"
+        if detail == "sso:otp_expired":
+            return "", "otp_expired"
         cdp_state = self.cdp.get_sso_view_state()
         if cdp_state == "rate_limit":
             return "", "rate_limit"
+        if cdp_state == "otp_expired":
+            return "", "otp_expired"
         if cdp_state in ("login", "signup", "otp"):
             return "", ("otp" if cdp_state == "otp" else "login")
         sso_state = "none"
@@ -2673,6 +2683,10 @@ class PowerShellMyAsusUiDriver:
     def logout_current_account(self):
         self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=0, kill_orphans=True)
         rc, acct, _ = self._run_helper_cmd(["-logoutOnly"])
+        try:
+            self.cdp.clear_asus_sso_data()
+        except Exception:
+            pass
         self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=0, kill_orphans=True)
         return rc == 0, acct
 

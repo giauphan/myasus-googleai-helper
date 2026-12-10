@@ -266,6 +266,11 @@ class AccountSwitcher:
             "[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi %.0fs roi thu dang nhap lai '%s'..."
             % (cd, email_addr)
         )
+        if getattr(self.ui, "cdp", None) is not None and hasattr(self.ui.cdp, "clear_asus_sso_data"):
+            try:
+                self.ui.cdp.clear_asus_sso_data()
+            except Exception:
+                pass
         self._notify_account_rotate("rate_limit_60s:%s" % email_addr)
         if cd > 0:
             time.sleep(cd)
@@ -469,6 +474,7 @@ class AccountSwitcher:
 
         deadline = started_at + max(12.0, float(max_wait_sec))
         otp_delivered = False
+        otp_exp_retried = False
         extended_for_otp = False
         retried_click = False
         rl_handled = bool(rate_limit_retried)
@@ -491,6 +497,29 @@ class AccountSwitcher:
                         return cur0_after
                     continue
                 self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                break
+
+            if sso_state == "otp_expired":
+                if not otp_exp_retried and password:
+                    otp_exp_retried = True
+                    self.logger.log("[OTP] Ma xac minh da het han tren WebView2 -> xoa cache account.asus.com, xoay proxy & dang nhap lai...")
+                    if getattr(self.ui, "cdp", None) is not None and hasattr(self.ui.cdp, "clear_asus_sso_data"):
+                        try:
+                            self.ui.cdp.clear_asus_sso_data()
+                        except Exception:
+                            pass
+                    self._notify_account_rotate("otp_expired:%s" % norm_target)
+                    fresh_cur = self._snapshot_otp_cursor()
+                    if fresh_cur is not None:
+                        otp_cursor = fresh_cur
+                    otp_delivered = False
+                    self.ui.prepare_login_form(norm_target, password)
+                    last_click_ts = time.time()
+                    deadline = max(deadline, time.time() + 25.0)
+                    cur0_after, sso_state = self._probe_account_and_sso()
+                    if cur0_after == norm_target:
+                        return cur0_after
+                    continue
                 break
 
             if sso_state == "otp" and self.otp_client is not None and otp_cursor is not None and not extended_for_otp:

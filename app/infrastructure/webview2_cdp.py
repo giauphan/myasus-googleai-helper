@@ -491,6 +491,7 @@ class WebView2CdpClient:
                       };
                       const txt = document.body ? (document.body.innerText || '') : '';
                       if (/目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts/i.test(txt)) return 'rate_limit';
+                      if (/您的驗證碼已過期|驗證碼已過期|請重新申請新的驗證碼|verification code.*expired|code has expired|đã hết hạn/i.test(txt)) return 'otp_expired';
                       if (isVis(document.querySelector('#txtPassword2'))) return 'signup';
                       if (isVis(document.querySelector('#txtMail')) || isVis(document.querySelector('#txtPassword1'))) return 'login';
                       if (/驗證碼|認證碼|验证码|认证码|verification code/i.test(txt)) return 'otp';
@@ -500,7 +501,7 @@ class WebView2CdpClient:
                     """,
                     timeout=2.5,
                 )
-                if st in ("rate_limit", "otp", "signup", "login"):
+                if st in ("rate_limit", "otp_expired", "otp", "signup", "login"):
                     return st
             except Exception:
                 continue
@@ -509,6 +510,31 @@ class WebView2CdpClient:
     def has_visible_sso_form(self) -> bool:
         """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
         return bool(self.get_sso_view_state())
+
+    def clear_asus_sso_data(self) -> int:
+        """Clear cookies/storage/cache ONLY for https://account.asus.com inside MyASUS WebView2."""
+        targets = self.find_asus_sso_targets() or self.list_targets(timeout=0.8)
+        cleared = 0
+        for t in targets:
+            ws = str(t.get("webSocketDebuggerUrl") or "")
+            ttype = (t.get("type") or "").lower()
+            if not ws or ttype in ("service_worker", "shared_worker", "worker"):
+                continue
+            try:
+                _cdp_rpc(
+                    ws,
+                    "Storage.clearDataForOrigin",
+                    {
+                        "origin": "https://account.asus.com",
+                        "storageTypes": "cookies,local_storage,session_storage,cache_storage",
+                    },
+                    timeout=3.0,
+                )
+                cleared += 1
+                break
+            except Exception:
+                continue
+        return cleared
 
     def prepare_login_form(self, email_addr: str, password: str = "") -> Optional[Tuple[bool, str]]:
         """Waits for Login WebView2 to finish loading, fills fields, and verifies readback."""
