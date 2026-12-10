@@ -234,7 +234,7 @@ class GmailImapOtpProvider:
             return "", "", ""
         return "", "", ""
 
-    def wait_for_otp(self, target_to: str = "", timeout_sec: float = 120.0, poll_interval: float = 3.0, min_uid=None):
+    def wait_for_otp(self, target_to: str = "", timeout_sec: float = 60.0, poll_interval: float = 3.0, min_uid=None):
         inbox_baseline = self.snapshot_cursor() if min_uid is None else int(min_uid)
         spam_baseline = getattr(self, "_spam_cursor", None)
         deadline = time.time() + max(10.0, float(timeout_sec))

@@ -667,7 +667,7 @@ def load_otp_config(path: str) -> OtpConfig:
         email_prefix=raw.get("email_prefix") or raw.get("alias_prefix") or "asus",
         default_account_password=raw.get("default_account_password", ""),
         max_devices_per_account=int(raw.get("max_devices_per_account", DEFAULT_MAX_DEVICES) or DEFAULT_MAX_DEVICES),
-        otp_timeout_sec=float(raw.get("otp_timeout_sec", 120.0) or 120.0),
+        otp_timeout_sec=float(raw.get("otp_timeout_sec", 60.0) or 60.0),
         otp_poll_interval_sec=float(raw.get("otp_poll_interval_sec", 3.0) or 3.0),
         proxy=proxy_cfg,
         redis=redis_cfg,

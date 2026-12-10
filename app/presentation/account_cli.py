@@ -657,14 +657,29 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                         ui.proxy_server = ""
                         prompter.print_line("[PROXY] Camoufox loi proxy -> da TAT proxy & chuyen sang direct.")
                     return
+                if "RATE_LIMIT_WAIT_60S" in (reason or ""):
+                    if proxy_ctrl is not None and proxy_ctrl.active:
+                        rotated = proxy_ctrl.rotate(reason="rate_limit_60s:signup")
+                        if a.camoufox and hasattr(ui, "reset_context"):
+                            ui.reset_context()
+                        if rotated:
+                            prompter.print_line("[PROXY] ASUS rate-limit 1 phut -> da doi sang IP proxy moi & reset session.")
+                            return
+                    prompter.print_line("[RATE-LIMIT] ASUS bao cho 1 phut (khong co IP proxy moi) -> tam nghi 65s...")
+                    time.sleep(65.0)
+                    return
                 if proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.report_result(success=False)
                     proxy_ctrl.rotate(reason=f"form_err:{reason}")
+                    if a.camoufox and hasattr(ui, "reset_context"):
+                        ui.reset_context()
 
             while created < total:
                 idx = created
                 if (idx > 0 or consecutive_fails > 0) and proxy_ctrl is not None and proxy_ctrl.active:
-                    proxy_ctrl.rotate(reason=f"create_account:{idx + 1}")
+                    proxy_ctrl.rotate(reason=f"create_account:{idx + 1}", exclude_current=True)
+                    if a.camoufox and hasattr(ui, "reset_context"):
+                        ui.reset_context()
                 if total > 1:
                     prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
                 rc = create_account_interactive(

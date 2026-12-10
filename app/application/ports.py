@@ -61,7 +61,7 @@ class OtpProviderPort(Protocol):
     def wait_for_otp(
         self,
         target_to: str = "",
-        timeout_sec: float = 120.0,
+        timeout_sec: float = 60.0,
         poll_interval: float = 3.0,
         min_uid: Optional[int] = None,
     ) -> Tuple[str, str, str]: ...

@@ -1488,7 +1488,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
       $p1Ok = Set-WebEditText $w $pw1Box $pw $true
       Start-Sleep -Milliseconds 600
       $pageTxt1 = (Names $w) -join ' | '
-      if ($pageTxt1 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists') {
+      if ($pageTxt1 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại') {
         Log 'UI_DETAIL=EMAIL_EXISTS'
         Log ('prepare_register: email already registered -> ' + $emailAddr)
         return $false
@@ -1496,7 +1496,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
       $p2Ok = Set-WebEditText $w $pw2Box $pw $true
       try { Send-KeysSafe ('{TAB}'); Start-Sleep -Milliseconds 350 } catch {}
       $pageTxt2 = (Names $w) -join ' | '
-      if ($pageTxt2 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists') {
+      if ($pageTxt2 -match '此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại') {
         Log 'UI_DETAIL=EMAIL_EXISTS'
         Log ('prepare_register: email already registered -> ' + $emailAddr)
         return $false

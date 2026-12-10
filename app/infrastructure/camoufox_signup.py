@@ -160,6 +160,33 @@ class CamoufoxAsusAccountDriver:
             pass
         return True, ""
 
+    def reset_context(self) -> bool:
+        """Recycle browser context/page so Firefox drops persistent keep-alive tunnels and uses the new rotated proxy IP."""
+        if not self._started or self._browser is None:
+            return False
+        if not hasattr(self._browser, "new_context"):
+            self.logout_current_account()
+            return True
+        old_ctx = self._context
+        try:
+            ctx_kwargs = {"proxy": {"server": self.proxy_server}} if self.proxy_server else {}
+            try:
+                new_ctx = self._browser.new_context(**ctx_kwargs)
+            except Exception:
+                new_ctx = self._browser.new_context()
+            new_page = new_ctx.new_page()
+            self._context = new_ctx
+            self._page = new_page
+            if old_ctx is not None and old_ctx is not self._browser:
+                try:
+                    old_ctx.close()
+                except Exception:
+                    pass
+            return True
+        except Exception:
+            self.logout_current_account()
+            return False
+
     def prepare_register_form(self, email_addr: str, password: str) -> Tuple[bool, str]:
         self._last_email = (email_addr or "").strip().lower()
         try:
@@ -424,6 +451,7 @@ class CamoufoxAsusAccountDriver:
                   };
                   const t = (document.body && document.body.innerText) ? document.body.innerText : '';
                   const dup = /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|tài khoản.*tồn tại/i.test(t);
+                  const rateLimited = /目前系統無法完成驗證|請稍候.*分鐘再嘗試|請稍後.*分鐘再嘗試|unable to complete verification|try again in \d+ minute|too many attempts/i.test(t);
                   const stillSignup = isVis(document.querySelector('#txtPassword2'));
                   const errs = [];
                   for (const n of Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="alert"], #pnlMsg'))) {
@@ -434,11 +462,24 @@ class CamoufoxAsusAccountDriver:
                     }
                   }
                   const hasCaptcha = Array.from(document.querySelectorAll('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA" i], .g-recaptcha')).some(isVis);
-                  return { dup, stillSignup, err: errs[0] || '', hasCaptcha };
+                  return { dup, rateLimited, stillSignup, err: errs[0] || '', hasCaptcha };
                 }"""
             ) or {}
             if post.get("dup"):
                 return False, "EMAIL_EXISTS"
+            if post.get("rateLimited"):
+                try:
+                    page.evaluate(
+                        """() => {
+                          const b = Array.from(document.querySelectorAll('button, a, [role="button"]')).find(
+                            e => /^(關閉視窗|关闭窗口|Close|OK|Đóng)$/i.test((e.textContent || '').trim())
+                          );
+                          if (b) b.click();
+                        }"""
+                    )
+                except Exception:
+                    pass
+                return False, "RATE_LIMIT_WAIT_60S"
             if not post.get("stillSignup"):
                 break
             if tick == 3 and res.get("btnReady") and not js_clicked_fallback:
@@ -576,7 +617,7 @@ class CamoufoxAsusAccountDriver:
         *,
         login_url: str = DEFAULT_ASUS_PRODUCT_REG_URL,
         otp_client=None,
-        otp_timeout_sec: float = 120.0,
+        otp_timeout_sec: float = 60.0,
         otp_poll_interval: float = 3.0,
     ) -> Tuple[bool, str]:
         """Log into an existing ASUS account in Camoufox, handling Gmail IMAP OTP if prompted."""

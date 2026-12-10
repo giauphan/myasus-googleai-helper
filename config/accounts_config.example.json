@@ -7,7 +7,7 @@
   "email_prefix": "asus",
   "default_account_password": "ChangeMe_StrongPass!2026",
   "max_devices_per_account": 2,
-  "otp_timeout_sec": 120,
+  "otp_timeout_sec": 60,
   "otp_poll_interval_sec": 3.0,
   "proxy": {
     "enabled": false,

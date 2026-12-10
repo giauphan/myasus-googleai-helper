@@ -212,7 +212,7 @@ class AccountSwitcher:
         prompter: UserPromptPort,
         create_account_cb: Optional[Callable[[], int]] = None,
         otp_client: Optional[OtpProviderPort] = None,
-        otp_timeout_sec: float = 120.0,
+        otp_timeout_sec: float = 60.0,
         otp_poll_interval_sec: float = 3.0,
         default_password: str = "",
         managed_domain: str = "",
@@ -226,7 +226,7 @@ class AccountSwitcher:
         self.prompter = prompter
         self.create_account_cb = create_account_cb
         self.otp_client = otp_client
-        self.otp_timeout_sec = float(otp_timeout_sec or 120.0)
+        self.otp_timeout_sec = float(otp_timeout_sec or 60.0)
         self.otp_poll_interval_sec = float(otp_poll_interval_sec or 3.0)
         self.default_password = (default_password or "").strip()
         self.managed_domain = (managed_domain or "").strip().lstrip("@").lower()

@@ -1166,7 +1166,11 @@ class ProxySessionController:
             return True
         return False
 
-    def _pick_lease(self, session_override: str = "") -> Tuple[Optional[ProxyLease], str]:
+    def _pick_lease(
+        self,
+        session_override: str = "",
+        extra_exclude_ids: Optional[List[str]] = None,
+    ) -> Tuple[Optional[ProxyLease], str]:
         if self._client is not None:
             targets = list(self.countries) if self.countries else [""]
             n = len(targets)
@@ -1176,6 +1180,7 @@ class ProxySessionController:
             ordered_targets = [targets[(start_idx + off) % n] for off in range(n)]
             if "" not in ordered_targets:
                 ordered_targets.append("")
+            temp_excl = [x for x in (extra_exclude_ids or []) if x]
             last_detail = ""
             for step_i, target_country in enumerate(ordered_targets):
                 if step_i > 0:
@@ -1184,12 +1189,13 @@ class ProxySessionController:
                     self._log("[PROXY] Trying next round-robin country: %s" % (target_country or "any"))
                 # Skip up to 2 proxies belonging to an already-failed host family / IP range per country
                 for _skip in range(2):
+                    eff_excl = list(dict.fromkeys(list(self._failed_proxy_ids) + temp_excl))
                     lease, detail = self._client.lease_next(
                         country=target_country,
                         strategy=self.strategy,
                         session_id=session_override or self.session_id,
                         tag=self.tag,
-                        exclude_ids=list(self._failed_proxy_ids),
+                        exclude_ids=eff_excl,
                         provider=self.provider,
                         pool=self.pool,
                         dynamic_clean=self.dynamic_clean,
@@ -1239,7 +1245,14 @@ class ProxySessionController:
         )
         return True
 
-    def rotate(self, reason: str = "", session_id: str = "", *, mark_failed: bool = False) -> bool:
+    def rotate(
+        self,
+        reason: str = "",
+        session_id: str = "",
+        *,
+        mark_failed: bool = False,
+        exclude_current: bool = False,
+    ) -> bool:
         if self._disabled_for_session:
             return False
         if not self._started:
@@ -1249,6 +1262,7 @@ class ProxySessionController:
             mark_failed
             or reason_low.startswith(("login_fail", "login_net_err", "rate_limit", "form_err", "preflight_fail", "auth_fail", "proxy_err"))
         )
+        want_different_ip = bool(exclude_current or is_fail_reason or reason_low.startswith("create_account"))
         # Flush any recorded stats for the previous lease before rotating.
         prev = self._current_lease
         if prev is not None and is_fail_reason:
@@ -1280,7 +1294,8 @@ class ProxySessionController:
                     bytes_rx=rx,
                 )
 
-        lease, src = self._pick_lease(session_override=session_id)
+        extra_excl = [prev.proxy_id] if (want_different_ip and prev is not None and prev.proxy_id) else None
+        lease, src = self._pick_lease(session_override=session_id, extra_exclude_ids=extra_excl)
         if lease is None:
             return False
         self._current_lease = lease

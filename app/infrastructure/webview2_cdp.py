@@ -891,21 +891,21 @@ class WebView2CdpClient:
             const errs = [];
             const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
             if (/ParameterIsRequired/i.test(bodyTxt)) errs.push('ParameterIsRequired');
-            const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i);
+            const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại/i);
             if (dupMatch) errs.push(dupMatch[0]);
             const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], [class*="alert"], #pnlMsg'));
             for (const n of nodes) {{
               if (!isVis(n)) continue;
               const t = (n.textContent || '').trim();
               if (!t || t.length > 180) continue;
-              if (/ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|必填|格式|錯誤|error|required|invalid/i.test(t)) {{
+              if (/ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại|必填|格式|錯誤|error|required|invalid/i.test(t)) {{
                 errs.push(t);
               }}
             }}
             return errs;
           }};
           const hasDupErr = () => {{
-            return getVisibleErrors().some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i.test(t));
+            return getVisibleErrors().some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại/i.test(t));
           }};
           const hasParamReqErr = () => {{
             return getVisibleErrors().some(t => /ParameterIsRequired|必填|required/i.test(t));
@@ -1036,17 +1036,17 @@ class WebView2CdpClient:
           const errs = [];
           const bodyTxt = (document.body && document.body.innerText) ? document.body.innerText : '';
           if (/ParameterIsRequired/i.test(bodyTxt)) errs.push('ParameterIsRequired');
-          const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i);
+          const dupMatch = bodyTxt.match(/此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại/i);
           if (dupMatch) errs.push(dupMatch[0]);
           const nodes = Array.from(document.querySelectorAll('.message, [class*="error"], [class*="Error"], [class*="message"], [class*="alert"], #pnlMsg'));
           for (const n of nodes) {
             if (!isVis(n)) continue;
             const t = (n.textContent || '').trim();
-            if (t && t.length <= 180 && /ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|必填|格式|錯誤|error|required|invalid/i.test(t)) {
+            if (t && t.length <= 180 && /ParameterIsRequired|此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại|必填|格式|錯誤|error|required|invalid/i.test(t)) {
               errs.push(t);
             }
           }
-          const dup = errs.some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists/i.test(t));
+          const dup = errs.some(t => /此帳號已註冊|已經註冊|已被註冊|already registered|already exists|đã được đăng ký|đã đăng ký.*asus\/rog|tài khoản.*tồn tại/i.test(t));
           const paramReq = errs.some(t => /ParameterIsRequired|必填|required/i.test(t));
           const stillOnSignup = isVis(document.querySelector('#txtPassword2'));
           return { dup, paramReq, stillOnSignup, err: errs[0] || '' };

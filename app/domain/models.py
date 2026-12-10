@@ -91,7 +91,7 @@ class OtpConfig:
     email_prefix: str = "asus"
     default_account_password: str = ""
     max_devices_per_account: int = DEFAULT_MAX_DEVICES
-    otp_timeout_sec: float = 120.0
+    otp_timeout_sec: float = 60.0
     otp_poll_interval_sec: float = 3.0
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     redis: RedisConfig = field(default_factory=RedisConfig)
