@@ -757,15 +757,20 @@ class CamoufoxAsusAccountDriver:
                 self._log(f"[CAMOUFOX] fill_otp_code={ok_fill} -> cho chuyen trang...")
                 wait_end = time.time() + 20.0
                 continue
-            err_txt = page.evaluate(
+            err_info = page.evaluate(
                 """() => {
                   const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                  if (/chưa được xác minh|Gửi lại Email xác minh|not been verified|account is not verified|unverified|尚未驗證|未驗證|重新寄送驗證信/i.test(t)) {
+                    return { kind: 'unverified', msg: 'ACCOUNT_UNVERIFIED' };
+                  }
                   const m = t.match(/密碼錯誤|帳號或密碼|incorrect|wrong password|invalid password|mật khẩu.*không đúng/i);
-                  return m ? m[0] : '';
+                  return m ? { kind: 'bad_login', msg: m[0] } : { kind: '', msg: '' };
                 }"""
-            ) or ""
-            if err_txt:
-                return False, f"LOGIN_FAILED: {err_txt}"
+            ) or {}
+            if err_info.get("kind") == "unverified":
+                return False, "ACCOUNT_UNVERIFIED"
+            if err_info.get("msg"):
+                return False, f"LOGIN_FAILED: {err_info['msg']}"
 
         parsed_end = urllib.parse.urlparse(page.url or "")
         cur_host = (parsed_end.hostname or "").lower()

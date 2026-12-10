@@ -206,6 +206,14 @@ class JsonAccountStore:
         self.save()
         return rec
 
+    def remove(self, email_addr: str) -> bool:
+        norm = normalize_email(email_addr)
+        if not norm or norm not in self.accounts:
+            return False
+        del self.accounts[norm]
+        self.save()
+        return True
+
     def sync_from_state_items(self, state_items: dict) -> None:
         if not state_items:
             return

@@ -638,6 +638,12 @@ class AccountSwitcher:
                 self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
                 self._touch_account(owner, max_per_account)
                 return owner, True
+            if "ACCOUNT_UNVERIFIED" in (ui_detail or ""):
+                if hasattr(self.account_store, "remove"):
+                    self.account_store.remove(owner)
+                self.logger.log("[REMOVE] Tai khoan '%s' chua xac minh (ACCOUNT_UNVERIFIED) -> da XOA khoi accounts.json & bo qua SN=%s." % (owner, sn))
+                self._skipped_owners.add(owner)
+                return normalize_email(self.ui.probe_current_account()), False
             self.logger.log(
                 "[WARN] Khong the tu dong dang nhap tai khoan cu '%s' sau khi da click that (%s) -> bo qua SN=%s."
                 % (owner, ui_detail or "timeout", sn)
@@ -682,11 +688,16 @@ class AccountSwitcher:
                     self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
                     self._touch_account(c_email, max_per_account)
                     return normalize_email(c_email), True
-                self.logger.log(
-                    "[WARN] Khong the tu dong dang nhap tai khoan '%s' sau khi da click that (%s) -> chuyen sang tao tai khoan moi."
-                    % (c_email, ui_detail or "timeout")
-                )
-                self._notify_account_rotate("login_fail:%s" % c_email)
+                if "ACCOUNT_UNVERIFIED" in (ui_detail or ""):
+                    if hasattr(self.account_store, "remove"):
+                        self.account_store.remove(c_email)
+                    self.logger.log("[REMOVE] Tai khoan '%s' chua xac minh (ACCOUNT_UNVERIFIED) -> da XOA khoi accounts.json." % c_email)
+                else:
+                    self.logger.log(
+                        "[WARN] Khong the tu dong dang nhap tai khoan '%s' sau khi da click that (%s) -> chuyen sang tao tai khoan moi."
+                        % (c_email, ui_detail or "timeout")
+                    )
+                    self._notify_account_rotate("login_fail:%s" % c_email)
             else:
                 self.logger.log(
                     "[WARN] Tai khoan '%s' chua co mat khau trong accounts.json -> chuyen sang tao tai khoan moi."
@@ -953,6 +964,12 @@ def add_products_batch(
                         cur_acc_email = c_email
                         logged_in = True
                         break
+                    if "ACCOUNT_UNVERIFIED" in str(login_det or ""):
+                        if hasattr(account_store, "remove"):
+                            account_store.remove(c_email)
+                        _say(f"[REMOVE] Tai khoan {c_email} chua xac minh (ACCOUNT_UNVERIFIED) -> da XOA khoi accounts.json & chuyen tai khoan ke tiep.")
+                        bad_accounts.add(c_email)
+                        continue
                     if callable(on_account_rotate):
                         try:
                             on_account_rotate(f"login_fail:{c_email}")

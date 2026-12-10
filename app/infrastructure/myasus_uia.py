@@ -1389,10 +1389,16 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
       $hasPw = [bool]($pw -and $pw.Length -gt 0)
       if ($hasPw -and $mOk -and $pOk) {
         $rlPat = '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts'
-        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox ('密碼錯誤|帳號或密碼|驗證碼|認證碼|' + $rlPat + '|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha')
+        $unverPat = 'chưa được xác minh|Gửi lại Email xác minh|not been verified|account is not verified|unverified|尚未驗證|未驗證|重新寄送驗證信'
+        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox ('密碼錯誤|帳號或密碼|驗證碼|認證碼|' + $rlPat + '|' + $unverPat + '|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha')
         for ($rlCheck = 0; $rlCheck -lt 6; $rlCheck++) {
           Start-Sleep -Milliseconds 450
           $postLoginTxt = (Names $w) -join ' | '
+          if ($postLoginTxt -match $unverPat) {
+            Log 'UI_DETAIL=ACCOUNT_UNVERIFIED'
+            Log 'prepare_login: ASUS account unverified detected'
+            return $false
+          }
           if ($postLoginTxt -match $rlPat) {
             Log 'UI_DETAIL=RATE_LIMIT_WAIT_60S'
             Log 'prepare_login: ASUS 1-minute verification rate limit detected'
