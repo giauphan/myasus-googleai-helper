@@ -726,13 +726,15 @@ class CamoufoxAsusAccountDriver:
 
         # Wait for redirect, OTP prompt, or login error
         otp_handled = False
+        otp_submit_at = 0.0
+        otp_reclicked = False
         wait_end = time.time() + 25.0
         while time.time() < wait_end:
             time.sleep(0.6)
             parsed_now = urllib.parse.urlparse(page.url or "")
             cur_host = (parsed_now.hostname or "").lower()
             cur_path = (parsed_now.path or "").lower()
-            if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "overview.aspx", "myproducts.aspx")) and "loginform" not in cur_path and "signin" not in cur_path:
+            if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "registerform", "overview.aspx", "myproducts.aspx")) and "loginform" not in cur_path and "signin" not in cur_path:
                 time.sleep(1.2)
                 self._log(f"[CAMOUFOX] Login OK -> {page.url}")
                 return True, "logged_in"
@@ -754,21 +756,58 @@ class CamoufoxAsusAccountDriver:
                     return False, "OTP_TIMEOUT"
                 self._log(f"[CAMOUFOX] Dien OTP {code} cho {email_addr}...")
                 ok_fill = self.fill_otp_code(code)
+                otp_submit_at = time.time()
                 self._log(f"[CAMOUFOX] fill_otp_code={ok_fill} -> cho chuyen trang...")
                 wait_end = time.time() + 20.0
                 continue
+            if otp_handled and not otp_reclicked and "verifymfa" in cur_path and otp_submit_at > 0 and (time.time() - otp_submit_at) >= 4.0:
+                otp_reclicked = True
+                try:
+                    rebtn = page.evaluate(
+                        """() => {
+                          const isVis = (el) => {
+                            if (!el) return false;
+                            const r = el.getBoundingClientRect();
+                            if (r.width <= 4 || r.height <= 4) return false;
+                            const st = getComputedStyle(el);
+                            return st.visibility !== 'hidden' && st.display !== 'none';
+                          };
+                          const btns = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                          const notResend = (b) => !/gửi lại|yêu cầu mã|resend|send again|重新|再寄|返回|quay lại|back|cancel|hủy/i.test((b.textContent || b.value || '').trim());
+                          const sub = btns.find(b => notResend(b) && /^(Xác nhận|Xác minh|Gửi|Tiếp tục|Hoàn tất|Verify|Confirm|Submit|Next|Continue|送出|驗證|確認)$/i.test((b.textContent || b.value || '').trim()))
+                            || btns.find(b => notResend(b) && /ButtonBlue|submit|verify|confirm/i.test((b.id || '') + ' ' + (b.className || '')));
+                          if (!sub || sub.disabled || sub.hasAttribute('inert') || /disabled/i.test(sub.className || '')) return { ok: false, x: 0, y: 0 };
+                          const r = sub.getBoundingClientRect();
+                          return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+                        }"""
+                    ) or {}
+                    if rebtn.get("ok") and rebtn.get("x", 0) > 0:
+                        page.mouse.click(int(rebtn["x"]), int(rebtn["y"]))
+                except Exception:
+                    pass
             err_info = page.evaluate(
-                """() => {
+                """(onMfa) => {
                   const t = (document.body && document.body.innerText) ? document.body.innerText : '';
                   if (/chưa được xác minh|Gửi lại Email xác minh|not been verified|account is not verified|unverified|尚未驗證|未驗證|重新寄送驗證信/i.test(t)) {
                     return { kind: 'unverified', msg: 'ACCOUNT_UNVERIFIED' };
                   }
+                  if (/目前系統無法完成驗證|請稍候\s*\d+\s*分鐘|too many requests|try again later|vui lòng thử lại sau/i.test(t)) {
+                    return { kind: 'rate_limit', msg: 'RATE_LIMIT_WAIT_60S' };
+                  }
+                  if (onMfa && /đã hết hạn|hết hạn|expired|已過期|過期|mã xác minh không đúng|verification code.*incorrect|invalid.*code|驗證碼錯誤|驗證碼無效/i.test(t)) {
+                    return { kind: 'otp_expired', msg: 'OTP_EXPIRED' };
+                  }
                   const m = t.match(/密碼錯誤|帳號或密碼|incorrect|wrong password|invalid password|mật khẩu.*không đúng/i);
                   return m ? { kind: 'bad_login', msg: m[0] } : { kind: '', msg: '' };
-                }"""
+                }""",
+                bool(otp_handled or "verifymfa" in cur_path),
             ) or {}
             if err_info.get("kind") == "unverified":
                 return False, "ACCOUNT_UNVERIFIED"
+            if err_info.get("kind") == "rate_limit":
+                return False, "RATE_LIMIT_WAIT_60S"
+            if err_info.get("kind") == "otp_expired":
+                return False, "OTP_EXPIRED"
             if err_info.get("msg"):
                 return False, f"LOGIN_FAILED: {err_info['msg']}"
 

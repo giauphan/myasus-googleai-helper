@@ -587,6 +587,23 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             proxy_server=relay_url,
         )
         prompter.print_line("[CAMOUFOX] Add Products -> %s%s" % (eff_reg_url, f" (proxy={relay_url})" if relay_url else " (direct)"))
+
+        def _on_add_products_rotate(reason: str) -> bool:
+            nonlocal proxy_ctrl
+            if proxy_ctrl is None or not proxy_ctrl.active:
+                return False
+            rotated = proxy_ctrl.rotate(reason=reason, exclude_current=True)
+            if rotated:
+                browser.reset_context()
+                return True
+            if "proxy_err" in (reason or "").lower() or "PAGE_ERROR_PROXY_FAILED" in (reason or ""):
+                proxy_ctrl.stop()
+                proxy_ctrl = None
+                browser.close()
+                browser.proxy_server = ""
+                prompter.print_line("[PROXY] Camoufox loi proxy -> da TAT proxy & chuyen sang direct.")
+            return False
+
         try:
             return add_products_batch(
                 devices=all_devices,
@@ -603,7 +620,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                 limit=a.limit,
                 coordinator=redis_coord,
                 on_account_rotate=(
-                    (lambda reason: proxy_ctrl.rotate(reason=reason))
+                    _on_add_products_rotate
                     if (proxy_ctrl is not None and proxy_ctrl.active)
                     else None
                 ),

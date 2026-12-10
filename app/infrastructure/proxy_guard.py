@@ -1262,7 +1262,11 @@ class ProxySessionController:
             mark_failed
             or reason_low.startswith(("login_fail", "login_net_err", "rate_limit", "form_err", "preflight_fail", "auth_fail", "proxy_err"))
         )
-        want_different_ip = bool(exclude_current or is_fail_reason or reason_low.startswith("create_account"))
+        want_different_ip = bool(
+            exclude_current
+            or is_fail_reason
+            or reason_low.startswith(("create_account", "add_products"))
+        )
         # Flush any recorded stats for the previous lease before rotating.
         prev = self._current_lease
         if prev is not None and is_fail_reason:

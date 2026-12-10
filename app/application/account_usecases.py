@@ -889,6 +889,7 @@ def add_products_batch(
     other_cnt = 0
     failed_cnt = 0
     cur_acc_email = ""
+    login_attempts = 0
     bad_accounts = set()
     auth_fail_counts = {}
 
@@ -930,11 +931,12 @@ def add_products_batch(
                         _say(f"[WARN] Tai khoan {c_email} khong co mat khau -> bo qua.")
                         bad_accounts.add(c_email)
                         continue
-                    if cur_acc_email and callable(on_account_rotate):
+                    if (cur_acc_email or login_attempts > 0) and callable(on_account_rotate):
                         try:
                             on_account_rotate(f"add_products:{c_email}")
                         except Exception:
                             pass
+                    login_attempts += 1
                     _say(f"\n[ADD-PRODUCTS] Dang nhap tai khoan {c_email}...")
                     ok_login, login_det = browser.login_account(
                         c_email,
@@ -944,14 +946,45 @@ def add_products_batch(
                         otp_timeout_sec=otp_timeout_sec,
                         otp_poll_interval=otp_poll_interval,
                     )
-                    if not ok_login and str(login_det or "").startswith("PAGE_ERROR_"):
+                    det_str = str(login_det or "")
+                    is_retryable_login_err = (
+                        not ok_login
+                        and (
+                            det_str.startswith("PAGE_ERROR_")
+                            or "RATE_LIMIT_WAIT_60S" in det_str
+                            or "OTP_EXPIRED" in det_str
+                            or (det_str.startswith("LOGIN_TIMEOUT") and callable(on_account_rotate))
+                        )
+                    )
+                    if is_retryable_login_err:
+                        rotated = False
                         if callable(on_account_rotate):
+                            rot_reason = (
+                                f"proxy_err:{c_email}"
+                                if "PAGE_ERROR_PROXY_FAILED" in det_str
+                                else (
+                                    f"rate_limit_60s:{c_email}"
+                                    if "RATE_LIMIT_WAIT_60S" in det_str
+                                    else (
+                                        f"login_net_err:{c_email}"
+                                        if det_str.startswith("PAGE_ERROR_")
+                                        else f"login_fail:{c_email}"
+                                    )
+                                )
+                            )
                             try:
-                                on_account_rotate(f"login_net_err:{c_email}")
+                                rotated = bool(on_account_rotate(rot_reason))
                             except Exception:
-                                pass
-                        _say(f"[WARN] Loi mang khi dang nhap {c_email} ({login_det}) -> thu lai 1 lan sau 3s...")
-                        time.sleep(3.0)
+                                rotated = False
+                        if "RATE_LIMIT_WAIT_60S" in det_str and not rotated:
+                            _say(f"[RATE-LIMIT] ASUS bao cho 1 phut khi dang nhap {c_email} (khong co IP proxy moi) -> tam nghi 65s & thu lai...")
+                            time.sleep(65.0)
+                        else:
+                            _say(
+                                f"[WARN] Loi dang nhap {c_email} ({det_str}) -> "
+                                f"{'da xoay proxy IP moi & ' if rotated else ''}thu lai 1 lan sau 3s..."
+                            )
+                            time.sleep(3.0)
                         ok_login, login_det = browser.login_account(
                             c_email,
                             c_pw,
@@ -1035,6 +1068,13 @@ def add_products_batch(
                 failed_cnt += 1
                 _say(f"[ERR] {sn} khong hop le ({detail}).")
             else:
+                if str(detail or "").startswith("PAGE_ERROR_") and callable(on_account_rotate):
+                    rot_reason = f"proxy_err:{cur_acc_email}" if "PROXY" in str(detail or "") else f"login_net_err:{cur_acc_email}"
+                    try:
+                        on_account_rotate(rot_reason)
+                    except Exception:
+                        pass
+                    cur_acc_email = ""
                 failed_cnt += 1
                 _say(f"[WARN] Dang ky {sn} loi ({detail}).")
         finally:
