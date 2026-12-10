@@ -61,6 +61,7 @@ class ProxyConfig:
     proxy_guard_url: str = "https://gateway.genrostore.com/custom/proxy-guard"
     country: str = ""
     strategy: str = "dynamic_clean"
+    pool: str = ""
     tag: str = ""
     session_id: str = ""
     dynamic_clean: bool = False

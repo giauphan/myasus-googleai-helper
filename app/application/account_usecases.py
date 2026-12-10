@@ -285,6 +285,35 @@ class AccountSwitcher:
         max_wait_sec: float = 22.0,
     ) -> Tuple[bool, str]:
         rate_limit_handled = False
+        net_err_tries = 0
+        while (not prepped) and str(ui_detail or "").startswith("PAGE_ERROR_") and net_err_tries < 3:
+            net_err_tries += 1
+            is_proxy_dead = "PROXY_FAILED" in str(ui_detail)
+            self.logger.log(
+                "[PROXY] Trang loi mang khi dang nhap '%s' (%s) -> xoay sang IP proxy khac & tai lai trang (%d/3)..."
+                % (email_addr, ui_detail, net_err_tries)
+            )
+            self._notify_account_rotate(
+                ("proxy_err:%s" if is_proxy_dead else "login_net_err:%s") % email_addr
+            )
+            if is_proxy_dead and hasattr(self.ui, "restart_app"):
+                try:
+                    self.ui.restart_app()
+                except Exception:
+                    pass
+                time.sleep(1.5)
+            else:
+                try:
+                    cdp_obj = getattr(self.ui, "cdp", None)
+                    if cdp_obj is not None and hasattr(cdp_obj, "recover_error_page"):
+                        cdp_obj.recover_error_page()
+                except Exception:
+                    pass
+                time.sleep(1.0)
+            fresh_cur = self._snapshot_otp_cursor()
+            if fresh_cur is not None:
+                otp_cursor = fresh_cur
+            prepped, ui_detail = self.ui.prepare_login_form(email_addr, password)
         if is_rate_limit_detail(ui_detail):
             rate_limit_handled = True
             prepped, ui_detail, fresh_cur = self._cooldown_and_retry_login(email_addr, password)

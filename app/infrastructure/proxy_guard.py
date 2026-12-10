@@ -78,6 +78,7 @@ class ProxyLease:
     username: str = ""
     password: str = ""
     country: str = ""
+    pool: str = ""
     strategy_applied: str = ""
     source: str = "proxy_guard"
 
@@ -106,6 +107,14 @@ def parse_country_list(country: str) -> List[str]:
             seen.add(code)
             out.append(code)
     return out
+
+
+def normalize_proxy_pool(pool: str) -> str:
+    """Normalize a proxy pool selector; 'all'/'any'/'none' clears pool filtering."""
+    s = str(pool or "").strip()
+    if s.lower() in ("all", "any", "none", "-"):
+        return ""
+    return s
 
 
 def _ip_subnet24(text: str) -> str:
@@ -386,6 +395,7 @@ class ProxyGuardClient:
         proxy_obj = data.get("proxy") if isinstance(data.get("proxy"), dict) else {}
         proxy_id = str(proxy_obj.get("id") or "")
         resolved_country = str(proxy_obj.get("country") or country or "")
+        resolved_pool = str(proxy_obj.get("pool_name") or proxy_obj.get("pool") or pool or "")
 
         if mode == "module":
             mod = data.get("module_proxy") if isinstance(data.get("module_proxy"), dict) else {}
@@ -401,6 +411,7 @@ class ProxyGuardClient:
                         username=str(mod.get("account") or mod.get("username") or ""),
                         password=str(mod.get("password") or ""),
                         country=resolved_country,
+                        pool=resolved_pool,
                         strategy_applied=strat,
                         source="module_proxy",
                     ),
@@ -423,6 +434,7 @@ class ProxyGuardClient:
                 if parsed is not None:
                     parsed.proxy_id = proxy_id or parsed.proxy_id
                     parsed.country = resolved_country
+                    parsed.pool = resolved_pool
                     parsed.strategy_applied = strat
                     return parsed, "ok"
             pw_cfg = data.get("playwright_config") if isinstance(data.get("playwright_config"), dict) else {}
@@ -433,6 +445,7 @@ class ProxyGuardClient:
                 parsed.password = str(pw_cfg.get("password") or parsed.password)
                 parsed.proxy_id = proxy_id or parsed.proxy_id
                 parsed.country = resolved_country
+                parsed.pool = resolved_pool
                 parsed.strategy_applied = strat
                 return parsed, "ok"
             return None, "proxy-guard response missing host/port"
@@ -448,6 +461,7 @@ class ProxyGuardClient:
                 username=username,
                 password=password,
                 country=resolved_country,
+                pool=resolved_pool,
                 strategy_applied=strat,
                 source="proxy_guard",
             ),
@@ -1099,7 +1113,7 @@ class ProxySessionController:
         self.dynamic_clean = bool(dynamic_clean)
         self.mode = (mode or "upstream").strip().lower()
         self.provider = (provider or "asus").strip()
-        self.pool = (pool or "").strip()
+        self.pool = normalize_proxy_pool(pool)
         self.apply_system_proxy = bool(apply_system_proxy)
         self.rotate_per_device = bool(rotate_per_device)
         self.logger = logger
@@ -1146,10 +1160,12 @@ class ProxySessionController:
             self._failed_proxy_ids.append(lease.proxy_id)
             if len(self._failed_proxy_ids) > 50:
                 self._failed_proxy_ids = self._failed_proxy_ids[-50:]
-        fam = _host_family(lease.host)
-        if fam:
-            self._failed_host_families.add(fam)
-        sub = _ip_subnet24(detail) or _ip_subnet24(lease.host)
+        is_res_pool = "residential" in ((lease.pool or self.pool or "").lower())
+        if not is_res_pool:
+            fam = _host_family(lease.host)
+            if fam:
+                self._failed_host_families.add(fam)
+        sub = _ip_subnet24(detail) or ("" if is_res_pool else _ip_subnet24(lease.host))
         if sub:
             self._failed_subnets.add(sub)
 
@@ -1240,8 +1256,16 @@ class ProxySessionController:
         else:
             sys_tag = "WinINET=disabled"
         self._log(
-            "[PROXY] Active [%s]: %s (id=%s country=%s strategy=%s) | local=%s"
-            % (src, lease.masked_url(), lease.proxy_id, lease.country or "-", lease.strategy_applied or "-", sys_tag)
+            "[PROXY] Active [%s]: %s (id=%s country=%s pool=%s strategy=%s) | local=%s"
+            % (
+                src,
+                lease.masked_url(),
+                lease.proxy_id,
+                lease.country or "-",
+                lease.pool or self.pool or "-",
+                lease.strategy_applied or "-",
+                sys_tag,
+            )
         )
         return True
 
@@ -1306,8 +1330,16 @@ class ProxySessionController:
         self._current_lease = lease
         self._relay.set_lease(lease)
         self._log(
-            "[PROXY] Rotated (%s) -> [%s] %s (id=%s country=%s strategy=%s)"
-            % (reason or "next", src, lease.masked_url(), lease.proxy_id, lease.country or "-", lease.strategy_applied or "-")
+            "[PROXY] Rotated (%s) -> [%s] %s (id=%s country=%s pool=%s strategy=%s)"
+            % (
+                reason or "next",
+                src,
+                lease.masked_url(),
+                lease.proxy_id,
+                lease.country or "-",
+                lease.pool or self.pool or "-",
+                lease.strategy_applied or "-",
+            )
         )
         return True
 

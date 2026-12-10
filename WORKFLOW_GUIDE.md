@@ -88,6 +88,7 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
     "proxy_guard_url": "https://gateway.genrostore.com/custom/proxy-guard",
     "country": "VN,US,JP,UK",
     "strategy": "dynamic_clean",
+    "pool": "residential",
     "tag": "",
     "session_id": "",
     "dynamic_clean": false,
@@ -110,7 +111,8 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
 
 - Set `MYASUS_REDIS_URL` and `PROXY_GUARD_URL` in `config\.env` (loaded automatically by both `account_manager.py` and `redeem_worker.py`).
 - `"country": "VN,US,JP,UK"` enables **round-robin country rotation** across `VN -> US -> JP -> UK -> VN` on every `start()` / `rotate()`, automatically trying the next country if one pool is unavailable.
-- Any CLI flag (`--proxy-country`, `--proxy-strategy`, `--proxy`, `--proxy-file`) overrides `accounts_config.json`; pass `--no-proxy` to disable proxy for a single run.
+- `"pool": "residential"` routes Proxy Guard leases through the residential proxy pool (`--proxy-pool residential`, or pass `--proxy-pool all` to clear pool filtering for a run; also configurable via `PROXY_GUARD_POOL` in `config\.env`).
+- Any CLI flag (`--proxy-country`, `--proxy-strategy`, `--proxy-pool`, `--proxy`, `--proxy-file`) overrides `accounts_config.json`; pass `--no-proxy` to disable proxy for a single run.
 - **Pre-flight Proxy Check & Safe Fallback**: Before running, `start_and_verify()` probes both exit IP (`api.ipify.org`) and ASUS SSO (`https://account.asus.com/`) through the local relay, rotating dead nodes automatically; if all attempts fail, it turns off the proxy (`none`) and runs direct.
 - **Stale WinINET Cleanup**: Both CLIs automatically detect and clear any dead `127.0.0.1:<port>` WinINET proxy left behind after a `Ctrl+C` / crash. When using `--camoufox` or `--add-products`, proxy is applied at the Camoufox browser level without modifying Windows WinINET.
 
