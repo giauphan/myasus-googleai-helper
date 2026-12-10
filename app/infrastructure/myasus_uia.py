@@ -1333,7 +1333,7 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
     elseif (($k % 6 -eq 5) -or (-not $w)) { $w = Open-SsoLoginScreen (Get-Win) }
     if ($w) {
       $errTxt = (Names $w) -join ' | '
-      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection") {
+      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_TIMED_OUT|502 Bad Gateway|can't reach this page|closed the connection") {
         Log 'UI_DETAIL=PAGE_ERROR_CONNECTION_CLOSED'
         Log 'prepare_login: WebView2 error page detected -> fail fast'
         return $false
@@ -1449,7 +1449,7 @@ function Prepare-SsoRegisterForm([string]$emailAddr, [string]$pw) {
     }
     if ($w) {
       $errTxt = (Names $w) -join ' | '
-      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection") {
+      if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_TIMED_OUT|502 Bad Gateway|can't reach this page|closed the connection") {
         if (-not $triedErrReload) {
           $triedErrReload = $true
           Log 'prepare_register: WebView2 error page detected -> reloading User Center / SSO view...'

@@ -246,7 +246,7 @@ class WebView2CdpClient:
                           const href = (location.href || '').toLowerCase();
                           if (href.startsWith('chrome-error://')) return true;
                           const txt = document.body ? (document.body.innerText || '') : '';
-                          return /ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TIMED_OUT|can't reach this page|closed the connection/i.test(txt);
+                          return /ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_TIMED_OUT|502 Bad Gateway|can't reach this page|closed the connection/i.test(txt);
                         })()""",
                         timeout=2.5,
                     )

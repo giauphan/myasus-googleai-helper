@@ -801,9 +801,11 @@ class LocalAuthProxyRelay:
                     with self._stats_lock:
                         self._last_upstream_status = code
                     if code != 200:
-                        if code in (401, 407):
+                        if code in (401, 407) or b"proxy-authenticate" in resp_raw.lower():
                             # Strip upstream 407/Proxy-Authenticate so WebView2/browsers never pop up
                             # a credential prompt for 127.0.0.1.
+                            with self._stats_lock:
+                                self._last_upstream_status = 407
                             client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                         else:
                             client.sendall(resp_raw or b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
@@ -850,8 +852,9 @@ class LocalAuthProxyRelay:
                 upstream = _dial_upstream_http_proxy(lease, timeout=15.0)
                 fwd_lines = [lines[0]]
                 for ln in lines[1:]:
-                    if not ln.lower().startswith("proxy-authorization:"):
+                    if not ln.lower().startswith(("proxy-authorization:", "proxy-connection:", "connection:")):
                         fwd_lines.append(ln)
+                fwd_lines.append("Connection: close")
                 if lease.username:
                     tok = base64.b64encode(f"{lease.username}:{lease.password}".encode("utf-8")).decode("ascii")
                     fwd_lines.append(f"Proxy-Authorization: Basic {tok}")
@@ -863,7 +866,9 @@ class LocalAuthProxyRelay:
                     u_code = int(u_parts[1]) if len(u_parts) >= 2 and u_parts[1].isdigit() else 200
                     with self._stats_lock:
                         self._last_upstream_status = u_code
-                    if u_code in (401, 407):
+                    if u_code in (401, 407) or b"proxy-authenticate" in up_resp.lower():
+                        with self._stats_lock:
+                            self._last_upstream_status = 407
                         client.sendall(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                         return
                     client.sendall(up_resp)
@@ -1155,6 +1160,8 @@ class ProxySessionController:
         self._failed_proxy_ids: List[str] = []
         self._failed_host_families = set()
         self._failed_subnets = set()
+        self._empty_countries = set()
+        self._seen_countries = set()
         self._disabled_for_session = False
 
         self._client = ProxyGuardClient(self.proxy_guard_url) if self.use_proxy_guard else None
@@ -1234,6 +1241,8 @@ class ProxySessionController:
             temp_excl = [x for x in (extra_exclude_ids or []) if x]
             last_detail = ""
             for step_i, target_country in enumerate(ordered_targets):
+                if target_country and target_country in self._empty_countries:
+                    continue
                 if step_i > 0:
                     if step_i < n:
                         self._country_idx = (start_idx + step_i + 1) % n
@@ -1254,7 +1263,11 @@ class ProxySessionController:
                     )
                     if lease is None:
                         last_detail = detail
+                        if target_country and target_country not in self._seen_countries and detail.startswith("HTTP 404:"):
+                            self._empty_countries.add(target_country)
                         break
+                    if target_country:
+                        self._seen_countries.add(target_country)
                     if self._is_blocked_range(lease):
                         self._log("[PROXY] Skipping blocked IP/host range: %s (family=%s)" % (lease.proxy_id, _host_family(lease.host)))
                         if lease.proxy_id not in self._failed_proxy_ids:
@@ -1359,11 +1372,11 @@ class ProxySessionController:
                 )
 
         extra_excl = [prev.proxy_id] if (want_different_ip and prev is not None and prev.proxy_id) else None
-        max_rot_tries = 1 if (reason_low.startswith("preflight_fail") or self._relay.port <= 0 or self._client is None) else 3
+        max_rot_tries = 1 if (reason_low.startswith("preflight_fail") or self._relay.port <= 0 or self._client is None) else 5
         for rot_try in range(max_rot_tries):
             lease, src = self._pick_lease(session_override=session_id, extra_exclude_ids=extra_excl)
             if lease is None:
-                return False
+                break
             self._current_lease = lease
             self._relay.set_lease(lease)
             self._log(
@@ -1380,29 +1393,39 @@ class ProxySessionController:
             )
             if max_rot_tries <= 1:
                 return True
-            ok_ip, ip_res = self.verify_exit_ip(sso_url="", timeout=6.0)
+            if (lease.username or "").strip().lower().startswith("-country-"):
+                ok_ip, ip_res = False, f"malformed proxy username {lease.username!r} (407)"
+                last_st_override = 407
+            else:
+                last_st_override = 0
+                ok_ip, ip_res = self.verify_exit_ip(sso_url="", timeout=6.0)
             if ok_ip:
                 sub = _ip_subnet24(ip_res)
                 if not (sub and sub in self._failed_subnets):
                     return True
                 ip_res = f"exit IP subnet {sub}.0/24 already failed"
-            self._log(f"[PROXY] Rotated lease failed quick check ({ip_res}) -> skipping & trying next proxy...")
+            self._log(f"[PROXY] Rotated lease failed pre-login check ({ip_res}) -> skipping & trying next proxy...")
             self._mark_lease_failed(lease, detail=ip_res)
             fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
+            eff_st = last_st_override or last_st
             if lease.source in ("proxy_guard", "module_proxy"):
                 self._client.report_health(
                     lease.proxy_id,
                     success=False,
                     provider=self.provider,
-                    status_code=(last_st or None),
-                    auth_error=(last_st == 407),
-                    rate_limited=(last_st in (403, 429)),
+                    status_code=(eff_st or None),
+                    auth_error=(eff_st == 407),
+                    rate_limited=(eff_st in (403, 429)),
                     forwarded_requests=fwd,
                     bytes_tx=tx,
                     bytes_rx=rx,
                 )
             if rot_try + 1 < max_rot_tries:
                 extra_excl = [lease.proxy_id] if lease.proxy_id else extra_excl
+        if max_rot_tries > 1:
+            self._log("[PROXY] Tat ca proxy khi xoay deu loi pre-login check -> tat proxy (none), chay direct.")
+            self._disabled_for_session = True
+            self.stop()
         return False
 
     def report_result(
@@ -1490,11 +1513,14 @@ class ProxySessionController:
             self._disabled_for_session = True
             self._log("[PROXY] Khong lay duoc proxy nao -> tat proxy (none), chay direct.")
             return False, "khong lay duoc proxy nao"
-        eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(3, len(self.countries))
+        eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(5 if self.pool else 3, len(self.countries))
         sso_probe_url = "https://account.asus.com/" if check_sso else ""
         last_err = "unknown"
         for attempt in range(1, eff_attempts + 1):
-            ok_ip, ip_res = self.verify_exit_ip(sso_url=sso_probe_url)
+            if self._current_lease and (self._current_lease.username or "").strip().lower().startswith("-country-"):
+                ok_ip, ip_res = False, f"malformed proxy username {self._current_lease.username!r} (407)"
+            else:
+                ok_ip, ip_res = self.verify_exit_ip(sso_url=sso_probe_url)
             if ok_ip:
                 sub = _ip_subnet24(ip_res)
                 if sub and sub in self._failed_subnets:
