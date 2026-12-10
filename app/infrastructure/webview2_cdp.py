@@ -227,6 +227,75 @@ class WebView2CdpClient:
         cands = self.find_asus_sso_targets()
         return cands[0] if cands else None
 
+    def close_target(self, target_id: str, ws_url: str = "") -> bool:
+        """Close a WebView2/Chromium target cleanly via /json/close or Target.closeTarget."""
+        tid = (target_id or "").strip()
+        if tid:
+            try:
+                url = f"http://127.0.0.1:{self.port}/json/close/{urllib.parse.quote(tid, safe='')}"
+                with urllib.request.urlopen(url, timeout=2.0) as resp:
+                    _ = resp.read()
+                return True
+            except Exception:
+                pass
+        if ws_url and tid:
+            try:
+                _cdp_rpc(ws_url, "Target.closeTarget", {"targetId": tid}, timeout=2.5)
+                return True
+            except Exception:
+                pass
+        return False
+
+    def cleanup_extra_sso_targets(
+        self,
+        *,
+        keep_ws: str = "",
+        close_errors: bool = True,
+        max_keep_sso: int = 1,
+    ) -> int:
+        """Close duplicate ASUS SSO popups and chrome-error WebView2 targets so memory does not bloat."""
+        targets = self.list_targets(timeout=1.0)
+        if not targets:
+            return 0
+        closed = 0
+        kept_ids = set()
+        sso_targets = []
+        for t in targets:
+            tid = str(t.get("id") or "")
+            ws = str(t.get("webSocketDebuggerUrl") or "")
+            ttype = (t.get("type") or "").lower()
+            url = (t.get("url") or "").lower()
+            title = t.get("title") or ""
+            if ttype in ("service_worker", "shared_worker", "worker"):
+                continue
+            if close_errors and url.startswith("chrome-error://") and ws != keep_ws:
+                if self.close_target(tid, ws):
+                    closed += 1
+                    continue
+            if _SKIP_URL_RE.search(url):
+                continue
+            matched = ("account.asus.com" in url) or any(
+                k in title for k in ("華碩帳號", "ASUS Account", "登入帳號", "加入華碩", "馬上加入")
+            )
+            if matched and ttype in ("", "page", "webview"):
+                sso_targets.append(t)
+
+        if max_keep_sso >= 0 and len(sso_targets) > max_keep_sso:
+            if keep_ws:
+                for t in sso_targets:
+                    if t.get("webSocketDebuggerUrl") == keep_ws and len(kept_ids) < max_keep_sso:
+                        kept_ids.add(str(t.get("id") or ""))
+            for t in sso_targets:
+                tid = str(t.get("id") or "")
+                if len(kept_ids) < max_keep_sso:
+                    kept_ids.add(tid)
+                    continue
+                if tid in kept_ids:
+                    continue
+                if self.close_target(tid, str(t.get("webSocketDebuggerUrl") or "")):
+                    closed += 1
+        return closed
+
     def recover_error_page(self) -> bool:
         """Detect Chromium error pages (ERR_CONNECTION_CLOSED / chrome-error://) in WebView2 and reload."""
         targets = self.list_targets(timeout=1.0)
@@ -446,6 +515,7 @@ class WebView2CdpClient:
         if not self.is_available():
             return None
 
+        self.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=1)
         ready_ws_list: List[str] = []
         last_switch_ts = 0.0
         saw_any_sso_dom = False
@@ -798,6 +868,7 @@ class WebView2CdpClient:
         if not self.is_available():
             return None
 
+        self.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=1)
         ready_ws = ""
         last_signup_ts = 0.0
         saw_sso_dom = False

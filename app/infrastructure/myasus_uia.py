@@ -63,6 +63,10 @@ public static class WinClick {
     public static void RestoreNoActivate(IntPtr hwnd) {
         if (hwnd != IntPtr.Zero) ShowWindowAsync(hwnd, 4); // SW_SHOWNOACTIVATE
     }
+    public static bool CloseHwnd(IntPtr hwnd) {
+        if (hwnd != IntPtr.Zero) return PostMessage(hwnd, 0x0010, IntPtr.Zero, IntPtr.Zero); // WM_CLOSE
+        return false;
+    }
     public static bool PostEnter(IntPtr hwnd, int sx, int sy) {
         if (hwnd == IntPtr.Zero) return false;
         IntPtr target = DeepestChild(hwnd, sx, sy);
@@ -961,6 +965,50 @@ function Find-SsoCandidateWindows {
   return ($ssoFirst + $myAsusNext)
 }
 
+function Close-StaleSsoPopups([int]$maxKeep = 1) {
+  $top = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
+  $popups = @()
+  for ($i = 0; $i -lt $top.Count; $i++) {
+    $w = $top.Item($i)
+    $nm = ''
+    try { $nm = [string]$w.Current.Name } catch { continue }
+    $pid0 = 0
+    try { $pid0 = [int]$w.Current.ProcessId } catch {}
+    $pname = ''
+    if ($pid0 -gt 0) {
+      try { $pname = (Get-Process -Id $pid0 -ErrorAction SilentlyContinue).ProcessName } catch {}
+    }
+    if ($pname -match 'AsusMyASUS|ApplicationFrameHost' -or $nm -match '^MyASUS$') { continue }
+    if ($nm -match '加入華碩帳號|登入華碩帳號|ASUS Account|account\.asus\.com|Sign up.*ASUS|馬上加入') {
+      $popups += $w
+    } elseif ($nm -match '華碩|ASUS' -and $pname -match 'msedge|webview') {
+      $popups += $w
+    }
+  }
+  $closed = 0
+  for ($j = $maxKeep; $j -lt $popups.Count; $j++) {
+    $pw = $popups[$j]
+    $didClose = $false
+    try {
+      $wp = $pw.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+      if ($wp) { $wp.Close(); $didClose = $true }
+    } catch {}
+    if (-not $didClose) {
+      try {
+        $hw = [IntPtr]::Zero
+        try { $hw = [IntPtr]$pw.Current.NativeWindowHandle } catch {}
+        if ($hw -ne [IntPtr]::Zero) { [WinClick]::CloseHwnd($hw) | Out-Null; $didClose = $true }
+      } catch {}
+    }
+    if ($didClose) { $closed++ }
+  }
+  if ($closed -gt 0) {
+    Log ("webview_cleanup: closed $closed extra SSO WebView2 popup(s)")
+    Start-Sleep -Milliseconds 300
+  }
+  return $closed
+}
+
 function Find-ActiveSsoWindow([string]$needId = 'txtMail') {
   foreach ($cand in (Find-SsoCandidateWindows)) {
     if (Find-WebElement $cand $needId '' $null $false) {
@@ -971,8 +1019,19 @@ function Find-ActiveSsoWindow([string]$needId = 'txtMail') {
 }
 
 function Open-SsoLoginScreen($w) {
+  Close-StaleSsoPopups 1 | Out-Null
   $activeWin = Find-ActiveSsoWindow 'txtMail'
   if ($activeWin) { return $activeWin }
+
+  # If an SSO popup window is already open (e.g. still loading/reloading), reuse it instead of spawning another
+  foreach ($cand in (Find-SsoCandidateWindows)) {
+    $cnm = ''; $cpid = 0; $cpname = ''
+    try { $cnm = [string]$cand.Current.Name; $cpid = [int]$cand.Current.ProcessId } catch {}
+    if ($cpid -gt 0) { try { $cpname = (Get-Process -Id $cpid -ErrorAction SilentlyContinue).ProcessName } catch {} }
+    if ($cpname -notmatch 'AsusMyASUS|ApplicationFrameHost' -and $cnm -notmatch '^MyASUS$') {
+      return $cand
+    }
+  }
 
   $w = Ensure-UserCenter $w
   if (-not $w) { return $null }
@@ -1330,7 +1389,7 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
     if ((Get-Date) -ge $deadline) { break }
     $aw = Find-ActiveSsoWindow 'txtMail'
     if ($aw) { $w = $aw }
-    elseif (($k % 6 -eq 5) -or (-not $w)) { $w = Open-SsoLoginScreen (Get-Win) }
+    elseif (-not $w) { $w = Open-SsoLoginScreen (Get-Win) }
     if ($w) {
       $errTxt = (Names $w) -join ' | '
       if ($errTxt -match "ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_TIMED_OUT|502 Bad Gateway|can't reach this page|closed the connection") {
@@ -1688,6 +1747,7 @@ function Logout-CurrentMyAsus($w) {
     if ($confirmed) { break }
   }
   Start-Sleep -Milliseconds 1000
+  Close-StaleSsoPopups 0 | Out-Null
   $after = Get-CurrentAccountEmail (Ensure-UserCenter (Get-Win))
   Log ('CURRENT_ACCOUNT=' + $after)
   return (-not [bool]$after)
@@ -2436,11 +2496,72 @@ class PowerShellMyAsusUiDriver:
         except Exception:
             return False
 
+    def cleanup_webview2_bloat(
+        self,
+        *,
+        close_errors: bool = True,
+        max_keep_sso: int = 1,
+        kill_orphans: bool = True,
+    ) -> int:
+        """Prune excess MyASUS SSO WebView2 targets and orphaned ASUSPCAssistant msedgewebview2 processes."""
+        cleaned = 0
+        try:
+            cleaned += int(
+                self.cdp.cleanup_extra_sso_targets(
+                    close_errors=close_errors,
+                    max_keep_sso=max_keep_sso,
+                )
+            )
+        except Exception:
+            pass
+        if kill_orphans:
+            try:
+                ps_orphan = (
+                    "$alive = @((Get-Process -ErrorAction SilentlyContinue).Id); "
+                    "$killed = 0; "
+                    "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" -ErrorAction SilentlyContinue | ForEach-Object { "
+                    "  $cl = [string]$_.CommandLine; "
+                    "  if (($cl -match 'ASUSPCAssistant|AsusMyASUS') -and ($alive -notcontains [int]$_.ParentProcessId)) { "
+                    "    try { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; $killed++ } catch {} "
+                    "  } "
+                    "}; "
+                    "Write-Output $killed"
+                )
+                out = subprocess.check_output(
+                    ["powershell", "-NoProfile", "-Command", ps_orphan],
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                ).decode("utf-8", "ignore").strip()
+                for tok in out.splitlines():
+                    if tok.strip().isdigit():
+                        cleaned += int(tok.strip())
+            except Exception:
+                pass
+        return cleaned
+
     def restart_app(self, wait_sec: float = 12.0) -> bool:
-        """Force-close AsusMyASUS.exe and relaunch it so WebView2 drops any cached proxy state."""
+        """Force-close AsusMyASUS.exe and its WebView2 tree and relaunch cleanly."""
+        try:
+            self.cdp.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=0)
+        except Exception:
+            pass
         try:
             subprocess.run(
-                ["taskkill", "/F", "/IM", "AsusMyASUS.exe"],
+                ["taskkill", "/F", "/T", "/IM", "AsusMyASUS.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            )
+        except Exception:
+            pass
+        try:
+            ps_kill_wv = (
+                "Get-CimInstance Win32_Process -Filter \"Name='msedgewebview2.exe'\" -ErrorAction SilentlyContinue | "
+                "Where-Object { $_.CommandLine -match 'ASUSPCAssistant|AsusMyASUS' } | "
+                "ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+            )
+            subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_kill_wv],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=10,
@@ -2550,7 +2671,9 @@ class PowerShellMyAsusUiDriver:
         return acct
 
     def logout_current_account(self):
+        self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=0, kill_orphans=True)
         rc, acct, _ = self._run_helper_cmd(["-logoutOnly"])
+        self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=0, kill_orphans=True)
         return rc == 0, acct
 
     def switch_cached_account(self, email_addr: str):
@@ -2561,6 +2684,7 @@ class PowerShellMyAsusUiDriver:
         return rc == 0, acct
 
     def prepare_login_form(self, email_addr: str, password: str = ""):
+        self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=1, kill_orphans=False)
         cdp_res = self.cdp.prepare_login_form(email_addr, password)
         if cdp_res is not None and not cdp_res[0] and "RATE_LIMIT_WAIT_60S" in (cdp_res[1] or ""):
             return cdp_res
@@ -2601,6 +2725,7 @@ class PowerShellMyAsusUiDriver:
         return False, (acct or detail)
 
     def prepare_register_form(self, email_addr: str, password: str):
+        self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=1, kill_orphans=False)
         cdp_res = self.cdp.prepare_register_form(email_addr, password)
         if cdp_res is not None and (cdp_res[0] or cdp_res[1] == "EMAIL_EXISTS"):
             det = cdp_res[1] or ""

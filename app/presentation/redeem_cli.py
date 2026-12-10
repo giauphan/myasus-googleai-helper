@@ -365,6 +365,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
 
     if not a.no_engine and not a.dry_run:
         ui.has_competing_injector()
+    if not a.dry_run and hasattr(ui, "cleanup_webview2_bloat"):
+        ui.cleanup_webview2_bloat(close_errors=True, max_keep_sso=1, kill_orphans=True)
 
     if proxy_ctrl is not None and not a.dry_run:
         # MyASUS/WebView2 login uses its own TLS stack; Python urllib probe to account.asus.com is reset by CloudFront on VPN IPs.
@@ -496,6 +498,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             watch_redis=a.watch_redis,
         )
     finally:
+        if not a.dry_run and hasattr(ui, "cleanup_webview2_bloat"):
+            ui.cleanup_webview2_bloat(close_errors=True, max_keep_sso=1, kill_orphans=True)
         if redis_coord is not None:
             redis_coord.close()
         if proxy_ctrl is not None:
