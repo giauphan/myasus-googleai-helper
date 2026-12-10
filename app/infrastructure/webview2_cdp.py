@@ -22,6 +22,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_CDP_PORT = int(os.environ.get("MYASUS_CDP_PORT", "9222") or "9222")
 _SKIP_URL_RE = re.compile(r"recaptcha|privacy|policy|terms|legal", re.I)
+_RATE_LIMIT_RE = re.compile(
+    r"目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts",
+    re.I,
+)
 
 
 class CdpConnectionError(OSError):
@@ -416,9 +420,10 @@ class WebView2CdpClient:
                         const s = getComputedStyle(el);
                         return s.visibility !== 'hidden' && s.display !== 'none';
                       };
+                      const txt = document.body ? (document.body.innerText || '') : '';
+                      if (/目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts/i.test(txt)) return 'rate_limit';
                       if (isVis(document.querySelector('#txtPassword2'))) return 'signup';
                       if (isVis(document.querySelector('#txtMail')) || isVis(document.querySelector('#txtPassword1'))) return 'login';
-                      const txt = document.body ? (document.body.innerText || '') : '';
                       if (/驗證碼|認證碼|验证码|认证码|verification code/i.test(txt)) return 'otp';
                       if (/登入帳號|馬上加入/i.test(txt)) return 'login';
                       return '';
@@ -426,7 +431,7 @@ class WebView2CdpClient:
                     """,
                     timeout=2.5,
                 )
-                if st in ("otp", "signup", "login"):
+                if st in ("rate_limit", "otp", "signup", "login"):
                     return st
             except Exception:
                 continue
@@ -738,7 +743,7 @@ class WebView2CdpClient:
                         if self._dispatch_trusted_click(ws_url, btn_x, btn_y):
                             clicked = True
                             click_mode = "cdp_mouse"
-                            submitted = _poll_login_transition(5)
+                            submitted = _poll_login_transition(8)
 
                     # Step 2: If unfocused WebView2 swallowed Input.dispatchMouseEvent, fall back to JS el.click()
                     if not submitted and not login_err:
@@ -765,6 +770,9 @@ class WebView2CdpClient:
                             submitted = _poll_login_transition(6)
                         except Exception:
                             submitted = True
+
+                if login_err and _RATE_LIMIT_RE.search(login_err):
+                    return False, f"RATE_LIMIT_WAIT_60S: {login_err}"
 
                 err_tag = f" err={login_err}" if login_err else ""
                 dbg_tag = f" mode={click_mode}" + (f" target={btn_info}" if (not submitted and btn_info) else "")
