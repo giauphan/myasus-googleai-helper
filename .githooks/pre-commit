@@ -1,0 +1,2 @@
+#!/bin/sh
+exec sh "$(dirname "$0")/check_no_real_domains.sh" staged
