@@ -362,7 +362,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         ui.has_competing_injector()
 
     if proxy_ctrl is not None and not a.dry_run:
-        ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+        # MyASUS/WebView2 login uses its own TLS stack; Python urllib probe to account.asus.com is reset by CloudFront on VPN IPs.
+        ok_proxy, proxy_detail = proxy_ctrl.start_and_verify(check_sso=False)
         if not ok_proxy:
             logger.log(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
             proxy_ctrl = None

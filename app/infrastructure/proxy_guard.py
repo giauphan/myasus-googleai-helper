@@ -1265,7 +1265,7 @@ class ProxySessionController:
         want_different_ip = bool(
             exclude_current
             or is_fail_reason
-            or reason_low.startswith(("create_account", "add_products"))
+            or reason_low.startswith(("create_account", "add_products", "switch_owner", "switch_account"))
         )
         # Flush any recorded stats for the previous lease before rotating.
         prev = self._current_lease
