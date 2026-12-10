@@ -58,7 +58,7 @@ class StatusReportRow:
 class ProxyConfig:
     enabled: bool = False
     use_proxy_guard: bool = True
-    proxy_guard_url: str = "https://gateway.genrostore.com/custom/proxy-guard"
+    proxy_guard_url: str = "https://domain.example/custom/proxy-guard"
     country: str = ""
     strategy: str = "dynamic_clean"
     pool: str = ""

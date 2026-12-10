@@ -645,7 +645,7 @@ def load_otp_config(path: str) -> OtpConfig:
     proxy_cfg = ProxyConfig(
         enabled=bool(p_raw.get("enabled", False)),
         use_proxy_guard=bool(p_raw.get("use_proxy_guard", True)),
-        proxy_guard_url=str(p_raw.get("proxy_guard_url") or "https://gateway.genrostore.com/custom/proxy-guard").strip(),
+        proxy_guard_url=str(p_raw.get("proxy_guard_url") or "https://domain.example/custom/proxy-guard").strip(),
         country=str(p_raw.get("country") or "").strip().upper(),
         strategy=str(p_raw.get("strategy") or "dynamic_clean").strip(),
         pool=str(p_raw.get("pool") or "").strip(),

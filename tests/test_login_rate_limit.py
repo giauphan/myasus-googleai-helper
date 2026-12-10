@@ -98,24 +98,24 @@ def test_auto_wait_detects_live_rate_limit_cools_down_and_logs_in():
         def probe_sso_state(self):
             self.probe_calls += 1
             if self.logged_in:
-                return "asus1@genrostore.com", "none"
+                return "asus1@domain.example", "none"
             return "", "rate_limit"
 
         def probe_current_account(self):
-            return "asus1@genrostore.com" if self.logged_in else ""
+            return "asus1@domain.example" if self.logged_in else ""
 
     ui = _FakeUi()
     sw = _make_switcher(
         ui,
-        {"SN1": "asus1@genrostore.com"},
-        {"asus1@genrostore.com": {"password": "pw"}},
+        {"SN1": "asus1@domain.example"},
+        {"asus1@domain.example": {"password": "pw"}},
         rotate_events,
     )
     acc, ok = sw.ensure_for_device("SN1", max_per_account=1)
     assert ok is True
-    assert acc == "asus1@genrostore.com"
+    assert acc == "asus1@domain.example"
     assert ui.prepare_calls == 2
-    assert "rate_limit_60s:asus1@genrostore.com" in rotate_events
+    assert "rate_limit_60s:asus1@domain.example" in rotate_events
 
 
 def test_in_loop_retry_respects_rate_limit_return_and_cross_device_cooldown(monkeypatch):
@@ -137,32 +137,32 @@ def test_in_loop_retry_respects_rate_limit_return_and_cross_device_cooldown(monk
 
         def prepare_login_form(self, email, _pw=""):
             self.prepare_calls += 1
-            if email == "asus1@genrostore.com" and self.prepare_calls == 2:
+            if email == "asus1@domain.example" and self.prepare_calls == 2:
                 return False, "RATE_LIMIT_WAIT_60S: 目前系統無法完成驗證"
-            if email == "asus1@genrostore.com" and self.prepare_calls == 3:
+            if email == "asus1@domain.example" and self.prepare_calls == 3:
                 return False, "RATE_LIMIT_WAIT_60S: persistent"
-            if email == "asus2@genrostore.com":
+            if email == "asus2@domain.example":
                 self.logged_in = True
                 return True, "clicked=True"
             return True, "clicked=True"
 
         def probe_sso_state(self):
             if self.logged_in:
-                return "asus2@genrostore.com", "none"
+                return "asus2@domain.example", "none"
             return "", "login"
 
         def probe_current_account(self):
-            return "asus2@genrostore.com" if self.logged_in else ""
+            return "asus2@domain.example" if self.logged_in else ""
 
     orig_sleep = time.sleep
     monkeypatch.setattr(time, "sleep", lambda _s: orig_sleep(0.001))
     ui = _FakeUi()
     sw = _make_switcher(
         ui,
-        {"SN1": "asus1@genrostore.com", "SN2": "asus2@genrostore.com"},
+        {"SN1": "asus1@domain.example", "SN2": "asus2@domain.example"},
         {
-            "asus1@genrostore.com": {"password": "pw"},
-            "asus2@genrostore.com": {"password": "pw"},
+            "asus1@domain.example": {"password": "pw"},
+            "asus2@domain.example": {"password": "pw"},
         },
         rotate_events,
     )
@@ -175,9 +175,9 @@ def test_in_loop_retry_respects_rate_limit_return_and_cross_device_cooldown(monk
     acc1, ok1 = sw.ensure_for_device("SN1", max_per_account=1)
     assert ok1 is False
     assert acc1 == ""
-    assert "rate_limit_60s:asus1@genrostore.com" in rotate_events
+    assert "rate_limit_60s:asus1@domain.example" in rotate_events
 
     acc2, ok2 = sw.ensure_for_device("SN2", max_per_account=1)
     assert ok2 is True
-    assert acc2 == "asus2@genrostore.com"
-    assert any(ev.startswith("rate_limit_cooldown:asus2@genrostore.com") for ev in rotate_events)
+    assert acc2 == "asus2@domain.example"
+    assert any(ev.startswith("rate_limit_cooldown:asus2@domain.example") for ev in rotate_events)

@@ -262,7 +262,7 @@ def build_timestamped_account_email(
     prefix: str = "asus",
     now: float = None,
 ) -> str:
-    """Build a unique timestamped email (e.g. asus261206004653@genrostore.com) to avoid duplicates across machines."""
+    """Build a unique timestamped email (e.g. asus261206004653@domain.example) to avoid duplicates across machines."""
     clean_prefix = re.sub(r"[^a-z0-9]", "", (prefix or "asus").strip().lower()) or "asus"
     ts = time.time() if now is None else float(now)
     stamp = time.strftime("%y%m%d%H%M%S", time.localtime(ts))

@@ -37,23 +37,28 @@ import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
 
-_CANONICAL_PROXY_GUARD_URL = "https://gateway.genrostore.com/custom/proxy-guard"
+_PLACEHOLDER_PROXY_GUARD_URL = "https://domain.example/custom/proxy-guard"
 _PLACEHOLDER_HOSTS = ("domain.example", "example.com", "example.org", "your-gateway", "your_domain")
 
 
+def is_placeholder_proxy_guard_url(url: str) -> bool:
+    s = (url or "").strip().lower()
+    return (not s) or any(p in s for p in _PLACEHOLDER_HOSTS)
+
+
 def sanitize_proxy_guard_url(url: str) -> str:
-    """Replace placeholder docs URLs like https://domain.example/... with the real gateway URL."""
+    """Resolve Proxy Guard URL from explicit value or PROXY_GUARD_URL env without hardcoding private domains."""
     s = (url or "").strip().rstrip("/")
-    if not s:
-        return _CANONICAL_PROXY_GUARD_URL
-    low = s.lower()
-    if any(p in low for p in _PLACEHOLDER_HOSTS):
-        return _CANONICAL_PROXY_GUARD_URL
+    env_url = (os.environ.get("PROXY_GUARD_URL") or "").strip().rstrip("/")
+    if is_placeholder_proxy_guard_url(s):
+        if env_url and not is_placeholder_proxy_guard_url(env_url):
+            return env_url
+        return s or _PLACEHOLDER_PROXY_GUARD_URL
     return s
 
 
 DEFAULT_PROXY_GUARD_URL = sanitize_proxy_guard_url(
-    os.environ.get("PROXY_GUARD_URL") or _CANONICAL_PROXY_GUARD_URL
+    os.environ.get("PROXY_GUARD_URL") or _PLACEHOLDER_PROXY_GUARD_URL
 )
 
 VALID_STRATEGIES = (
@@ -305,6 +310,13 @@ class ProxyGuardClient:
         payload: Optional[Dict[str, Any]] = None,
         timeout: Optional[float] = None,
     ) -> Tuple[int, Dict[str, Any]]:
+        if is_placeholder_proxy_guard_url(self.base_url):
+            return 0, {
+                "error": (
+                    "PROXY_GUARD_URL chua duoc cau hinh (dang la placeholder). "
+                    "Hay dat PROXY_GUARD_URL trong config/.env hoac proxy.proxy_guard_url trong config/accounts_config.json."
+                )
+            }
         url = self.base_url + "/" + path.lstrip("/")
         data_bytes = None
         headers = {
