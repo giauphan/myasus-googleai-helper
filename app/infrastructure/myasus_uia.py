@@ -1266,53 +1266,39 @@ function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '
     }
   }
 
-  Start-Sleep -Milliseconds 650
-  $stillOnInput = ($watchEditEl -and (Is-Visible $watchEditEl))
-  if ($stillOnInput) {
-    try { if (-not $watchEditEl.Current.IsEnabled) { $stillOnInput = $false } } catch { $stillOnInput = $false }
-  }
+  $stillOnInput = $false
   $blockedByPrompt = $false
-  if ($stillOnInput -and $stopTextPat -and $w) {
-    $curTxt = (Names $w) -join ' | '
-    if ($curTxt -match $stopTextPat) { $blockedByPrompt = $true }
+  for ($wSub = 0; $wSub -lt 4; $wSub++) {
+    Start-Sleep -Milliseconds 500
+    $stillOnInput = ($watchEditEl -and (Is-Visible $watchEditEl))
+    if ($stillOnInput) {
+      try { if (-not $watchEditEl.Current.IsEnabled) { $stillOnInput = $false } } catch { $stillOnInput = $false }
+    }
+    if (-not $stillOnInput) { break }
+    if ($stopTextPat -and $w) {
+      $curTxt = (Names $w) -join ' | '
+      if ($curTxt -match $stopTextPat) { $blockedByPrompt = $true; break }
+    }
   }
 
-  if ($stillOnInput -and (-not $blockedByPrompt)) {
-    if ($btn) {
+  if ($stillOnInput -and (-not $blockedByPrompt) -and $w) {
+    if (-not $clicked -and $btn) {
       try {
         $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         $clicked = $true
-        Start-Sleep -Milliseconds 500
+        Start-Sleep -Milliseconds 900
       } catch {}
-    }
-    $stillAfterInvoke = ($watchEditEl -and (Is-Visible $watchEditEl))
-    if ($stillAfterInvoke -and $stopTextPat -and $w) {
-      $curTxt2 = (Names $w) -join ' | '
-      if ($curTxt2 -match $stopTextPat) { $stillAfterInvoke = $false }
-    }
-    if ($stillAfterInvoke -and $watchEditEl) {
+    } elseif ($BG -and $watchEditEl) {
       try {
         $hwnd = Get-WindowHwnd $w
-        if ($BG) {
-          $er = $watchEditEl.Current.BoundingRectangle
-          if ($hwnd -ne [IntPtr]::Zero -and $er.Width -gt 2 -and $er.Height -gt 2) {
-            [WinClick]::PostEnter($hwnd, [int]($er.Left + $er.Width / 2), [int]($er.Top + $er.Height / 2)) | Out-Null
-            $clicked = $true
-            Start-Sleep -Milliseconds 450
-          }
-        } else {
-          if ($hwnd -ne [IntPtr]::Zero) { [WinClick]::Focus($hwnd); Start-Sleep -Milliseconds 60 }
-          try { $watchEditEl.SetFocus() } catch { Click-WebElement $w $watchEditEl | Out-Null }
-          Start-Sleep -Milliseconds 80
-          Send-KeysSafe ('{ENTER}')
+        $er = $watchEditEl.Current.BoundingRectangle
+        if ($hwnd -ne [IntPtr]::Zero -and $er.Width -gt 2 -and $er.Height -gt 2) {
+          [WinClick]::PostEnter($hwnd, [int]($er.Left + $er.Width / 2), [int]($er.Top + $er.Height / 2)) | Out-Null
           $clicked = $true
-          Start-Sleep -Milliseconds 450
+          Start-Sleep -Milliseconds 900
         }
       } catch {}
-    }
-    # Final fallback: if background clicks/PostEnter didn't submit, perform a real OS mouse click on the submit button
-    $stillAfterEnter = ($watchEditEl -and (Is-Visible $watchEditEl))
-    if ($stillAfterEnter -and $btn -and $w) {
+    } elseif ((-not $BG) -and $btn) {
       try {
         Scroll-WebIntoView $btn
         Start-Sleep -Milliseconds 150
@@ -1325,7 +1311,7 @@ function Invoke-SsoSubmitButton($w, $btn, $watchEditEl, [string]$stopTextPat = '
         if ($hwndReal -ne [IntPtr]::Zero -and $rbReal.Width -gt 2 -and $rbReal.Height -gt 2 -and (-not [double]::IsInfinity($rbReal.Left)) -and (-not [double]::IsNaN($rbReal.Left))) {
           [WinClick]::RealClickAt($hwndReal, [int]($rbReal.Left + $rbReal.Width / 2), [int]($rbReal.Top + $rbReal.Height / 2))
           $clicked = $true
-          Start-Sleep -Milliseconds 600
+          Start-Sleep -Milliseconds 900
         }
       } catch {}
     }
@@ -1402,13 +1388,18 @@ function Prepare-SsoLoginForm([string]$emailAddr, [string]$pw) {
       $clicked = $false
       $hasPw = [bool]($pw -and $pw.Length -gt 0)
       if ($hasPw -and $mOk -and $pOk) {
-        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox '密碼錯誤|帳號或密碼|驗證碼|認證碼|目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha'
-        Start-Sleep -Milliseconds 400
-        $postLoginTxt = (Names $w) -join ' | '
-        if ($postLoginTxt -match '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts') {
-          Log 'UI_DETAIL=RATE_LIMIT_WAIT_60S'
-          Log 'prepare_login: ASUS 1-minute verification rate limit detected'
-          return $false
+        $rlPat = '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts'
+        $clicked = Invoke-SsoSubmitButton $w $loginBtn $pwBox ('密碼錯誤|帳號或密碼|驗證碼|認證碼|' + $rlPat + '|incorrect|invalid|wrong\s*password|reCAPTCHA|機器人|captcha')
+        for ($rlCheck = 0; $rlCheck -lt 6; $rlCheck++) {
+          Start-Sleep -Milliseconds 450
+          $postLoginTxt = (Names $w) -join ' | '
+          if ($postLoginTxt -match $rlPat) {
+            Log 'UI_DETAIL=RATE_LIMIT_WAIT_60S'
+            Log 'prepare_login: ASUS 1-minute verification rate limit detected'
+            return $false
+          }
+          $pwStill = Find-SsoField $w 'txtPassword1' '^密碼$|^Password$'
+          if (-not $pwStill -or (-not (Is-Visible $pwStill))) { break }
         }
       } elseif ($loginBtn) {
         Scroll-WebIntoView $loginBtn
@@ -1866,7 +1857,22 @@ if ($probeAccountOnly) {
         }
       }
     }
+    $rlProbePat = '目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|unable to complete verification|try again in \d+ minute|too many attempts'
+    $probeRawTxt = (Names $wRaw) -join ' | '
+    if ($probeRawTxt -match $rlProbePat) {
+      Log 'UI_DETAIL=sso:rate_limit'
+      Log 'CURRENT_ACCOUNT='
+      exit 0
+    }
     if ($hasLoginInputs -or (Find-WebElement $wRaw '' '登入帳號|忘記密碼|立即註冊|馬上加入' $null $false)) {
+      foreach ($candRl in (Find-SsoCandidateWindows)) {
+        $candTxt = (Names $candRl) -join ' | '
+        if ($candTxt -match $rlProbePat) {
+          Log 'UI_DETAIL=sso:rate_limit'
+          Log 'CURRENT_ACCOUNT='
+          exit 0
+        }
+      }
       Log 'UI_DETAIL=sso:login'
       Log 'CURRENT_ACCOUNT='
       exit 0
@@ -2521,7 +2527,11 @@ class PowerShellMyAsusUiDriver:
         _, acct, detail = self._run_helper_cmd(["-probeAccountOnly"])
         if acct:
             return acct, "none"
+        if detail == "sso:rate_limit":
+            return "", "rate_limit"
         cdp_state = self.cdp.get_sso_view_state()
+        if cdp_state == "rate_limit":
+            return "", "rate_limit"
         if cdp_state in ("login", "signup", "otp"):
             return "", ("otp" if cdp_state == "otp" else "login")
         sso_state = "none"
@@ -2546,6 +2556,8 @@ class PowerShellMyAsusUiDriver:
 
     def prepare_login_form(self, email_addr: str, password: str = ""):
         cdp_res = self.cdp.prepare_login_form(email_addr, password)
+        if cdp_res is not None and not cdp_res[0] and "RATE_LIMIT_WAIT_60S" in (cdp_res[1] or ""):
+            return cdp_res
         if cdp_res is not None and cdp_res[0]:
             det = cdp_res[1] or ""
             # If CDP filled & clicked but the login form stayed open with no page error,
