@@ -1,9 +1,22 @@
 # -*- coding: utf-8 -*-
 """Account management and MyASUS account-switching use cases."""
 
+import re
 import threading
 import time
 from typing import Callable, Optional, Tuple
+
+_RATE_LIMIT_TEXT_RE = re.compile(
+    r"RATE_LIMIT_WAIT_60S|sso:rate_limit|\brate_limit\b|"
+    r"目前系統無法完成驗證|請稍候.*分鐘|請稍後.*分鐘|"
+    r"unable to complete verification|try again in \d+ minute|too many attempts",
+    re.IGNORECASE,
+)
+
+
+def is_rate_limit_detail(detail: str) -> bool:
+    """Return True if a UI detail/error indicates ASUS temporary verification lock."""
+    return bool(detail and _RATE_LIMIT_TEXT_RE.search(detail))
 
 from app.application.ports import (
     AccountStorePort,
@@ -233,6 +246,70 @@ class AccountSwitcher:
         self.on_account_rotate = on_account_rotate
         self._skipped_owners = set()
         self._delivered_otps = set()
+        self._rate_limit_until = 0.0
+        self._rate_limit_cooldown_sec = 65.0
+
+    def _wait_pending_rate_limit(self, email_label: str) -> None:
+        rem = self._rate_limit_until - time.time()
+        if rem > 0.5:
+            self.logger.log(
+                "[RATE-LIMIT] Cho not %.0fs truoc khi dang nhap '%s' de tranh bi khoa xac minh..."
+                % (rem, email_label)
+            )
+            self._notify_account_rotate("rate_limit_cooldown:%s" % email_label)
+            time.sleep(rem)
+        self._rate_limit_until = 0.0
+
+    def _cooldown_and_retry_login(self, email_addr: str, password: str) -> Tuple[bool, str, Optional[int]]:
+        cd = max(0.0, float(self._rate_limit_cooldown_sec))
+        self.logger.log(
+            "[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi %.0fs roi thu dang nhap lai '%s'..."
+            % (cd, email_addr)
+        )
+        self._notify_account_rotate("rate_limit_60s:%s" % email_addr)
+        if cd > 0:
+            time.sleep(cd)
+        self._rate_limit_until = 0.0
+        fresh_cursor = self._snapshot_otp_cursor()
+        prepped, detail = self.ui.prepare_login_form(email_addr, password)
+        return prepped, (detail or ""), fresh_cursor
+
+    def _complete_pw_login_after_switch(
+        self,
+        email_addr: str,
+        password: str,
+        prepped: bool,
+        ui_detail: str,
+        otp_cursor: Optional[int],
+        *,
+        max_wait_sec: float = 22.0,
+    ) -> Tuple[bool, str]:
+        rate_limit_handled = False
+        if is_rate_limit_detail(ui_detail):
+            rate_limit_handled = True
+            prepped, ui_detail, fresh_cur = self._cooldown_and_retry_login(email_addr, password)
+            if fresh_cur is not None:
+                otp_cursor = fresh_cur
+        elif not prepped:
+            self.logger.log(
+                "Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..."
+                % (email_addr, ui_detail or "-")
+            )
+            prepped, ui_detail = self.ui.prepare_login_form(email_addr, password)
+            if is_rate_limit_detail(ui_detail):
+                rate_limit_handled = True
+                prepped, ui_detail, fresh_cur = self._cooldown_and_retry_login(email_addr, password)
+                if fresh_cur is not None:
+                    otp_cursor = fresh_cur
+
+        auto_acc = self._auto_wait_login_when_pw_known(
+            email_addr,
+            otp_cursor,
+            password=password,
+            max_wait_sec=max_wait_sec,
+            rate_limit_retried=rate_limit_handled,
+        )
+        return (auto_acc == normalize_email(email_addr)), ui_detail
 
     def _notify_account_rotate(self, reason: str) -> None:
         if callable(self.on_account_rotate):
@@ -350,8 +427,9 @@ class AccountSwitcher:
         otp_cursor: Optional[int],
         password: str = "",
         max_wait_sec: float = 22.0,
+        rate_limit_retried: bool = False,
     ) -> str:
-        """Wait for clicked Login to complete redirect, retry click once if still on login, or auto-fill Gmail OTP."""
+        """Wait for clicked Login to complete redirect, retry on rate limit or still-on-login, or auto-fill Gmail OTP."""
         norm_target = normalize_email(target_email)
         if not self.ui.is_running():
             return ""
@@ -364,9 +442,28 @@ class AccountSwitcher:
         otp_delivered = False
         extended_for_otp = False
         retried_click = False
+        rl_handled = bool(rate_limit_retried)
         last_click_ts = started_at
 
         while time.time() < deadline:
+            if sso_state == "rate_limit":
+                if not rl_handled and password:
+                    rl_handled = True
+                    _, rl_detail, fresh_cur = self._cooldown_and_retry_login(norm_target, password)
+                    if fresh_cur is not None:
+                        otp_cursor = fresh_cur
+                    last_click_ts = time.time()
+                    if is_rate_limit_detail(rl_detail):
+                        self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                        break
+                    deadline = max(deadline, time.time() + 22.0)
+                    cur0_after, sso_state = self._probe_account_and_sso()
+                    if cur0_after == norm_target:
+                        return cur0_after
+                    continue
+                self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                break
+
             if sso_state == "otp" and self.otp_client is not None and otp_cursor is not None and not extended_for_otp:
                 extended_for_otp = True
                 deadline = max(deadline, time.time() + min(60.0, self.otp_timeout_sec))
@@ -402,15 +499,32 @@ class AccountSwitcher:
             cur_now, sso_state = self._probe_account_and_sso()
             if cur_now == norm_target:
                 return cur_now
+            if sso_state == "rate_limit":
+                continue
             if not otp_delivered and sso_state == "login" and (time.time() - last_click_ts) >= 8.0:
                 if not retried_click and password:
                     retried_click = True
                     last_click_ts = time.time()
                     self.logger.log("MyASUS van o form dang nhap cho '%s' -> tu dong thu bam '登入' lai 1 lan..." % norm_target)
+                    det_r = ""
                     try:
-                        self.ui.prepare_login_form(norm_target, password)
+                        _, det_r = self.ui.prepare_login_form(norm_target, password)
                     except Exception:
-                        pass
+                        det_r = ""
+                    if is_rate_limit_detail(det_r):
+                        if not rl_handled:
+                            rl_handled = True
+                            _, rl_detail2, fresh_cur2 = self._cooldown_and_retry_login(norm_target, password)
+                            if fresh_cur2 is not None:
+                                otp_cursor = fresh_cur2
+                            last_click_ts = time.time()
+                            if is_rate_limit_detail(rl_detail2):
+                                self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                                break
+                            deadline = max(deadline, time.time() + 22.0)
+                            continue
+                        self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                        break
                     deadline = max(deadline, time.time() + 14.0)
                     continue
                 break
@@ -506,6 +620,7 @@ class AccountSwitcher:
 
         self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
+        self._wait_pending_rate_limit(owner)
         self._notify_account_rotate("switch_owner:%s" % owner)
         pw = self._resolve_password(owner)
         otp_cursor = self._snapshot_otp_cursor()
@@ -516,23 +631,10 @@ class AccountSwitcher:
             return owner, True
 
         if pw:
-            if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
-                self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % owner)
-                self._notify_account_rotate("rate_limit_60s:%s" % owner)
-                time.sleep(65.0)
-                otp_cursor = self._snapshot_otp_cursor()
-                prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
-            elif not prepped:
-                self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (owner, ui_detail or "-"))
-                prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
-                if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
-                    self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % owner)
-                    self._notify_account_rotate("rate_limit_60s:%s" % owner)
-                    time.sleep(65.0)
-                    otp_cursor = self._snapshot_otp_cursor()
-                    prepped, ui_detail = self.ui.prepare_login_form(owner, pw)
-            auto_acc = self._auto_wait_login_when_pw_known(owner, otp_cursor, password=pw)
-            if auto_acc == owner:
+            logged_in, ui_detail = self._complete_pw_login_after_switch(
+                owner, pw, prepped, ui_detail, otp_cursor
+            )
+            if logged_in:
                 self.logger.log("Da tu dong dang nhap '%s' thanh cong." % owner)
                 self._touch_account(owner, max_per_account)
                 return owner, True
@@ -562,6 +664,7 @@ class AccountSwitcher:
         )
         if cand:
             c_email = cand["email"]
+            self._wait_pending_rate_limit(c_email)
             self._notify_account_rotate("switch_account:%s" % c_email)
             c_pw = cand.get("password") or self._resolve_password(c_email)
             otp_cursor = self._snapshot_otp_cursor()
@@ -572,23 +675,10 @@ class AccountSwitcher:
                 return c_email, True
 
             if c_pw:
-                if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
-                    self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % c_email)
-                    self._notify_account_rotate("rate_limit_60s:%s" % c_email)
-                    time.sleep(65.0)
-                    otp_cursor = self._snapshot_otp_cursor()
-                    prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
-                elif not prepped:
-                    self.logger.log("Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..." % (c_email, ui_detail or "-"))
-                    prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
-                    if "RATE_LIMIT_WAIT_60S" in (ui_detail or ""):
-                        self.logger.log("[RATE-LIMIT] ASUS yeu cau cho 1 phut (目前系統無法完成驗證) -> tam nghi 65s roi thu dang nhap lai '%s'..." % c_email)
-                        self._notify_account_rotate("rate_limit_60s:%s" % c_email)
-                        time.sleep(65.0)
-                        otp_cursor = self._snapshot_otp_cursor()
-                        prepped, ui_detail = self.ui.prepare_login_form(c_email, c_pw)
-                auto_acc2 = self._auto_wait_login_when_pw_known(c_email, otp_cursor, password=c_pw)
-                if auto_acc2 == normalize_email(c_email):
+                logged_in2, ui_detail = self._complete_pw_login_after_switch(
+                    c_email, c_pw, prepped, ui_detail, otp_cursor
+                )
+                if logged_in2:
                     self.logger.log("Da tu dong dang nhap '%s' thanh cong." % c_email)
                     self._touch_account(c_email, max_per_account)
                     return normalize_email(c_email), True
