@@ -1274,13 +1274,14 @@ class ProxySessionController:
         if prev is not None and self._client is not None and prev.source in ("proxy_guard", "module_proxy"):
             fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
             if is_fail_reason:
+                eff_fail_code = 429 if "429" in reason_low else (last_st or None)
                 self._client.report_health(
                     prev.proxy_id,
                     success=False,
                     provider=self.provider,
-                    status_code=(last_st or None),
+                    status_code=eff_fail_code,
                     auth_error=(last_st == 407),
-                    rate_limited=("rate_limit" in reason_low or last_st in (403, 429)),
+                    rate_limited=("rate_limit" in reason_low or eff_fail_code in (403, 429)),
                     forwarded_requests=fwd,
                     bytes_tx=tx,
                     bytes_rx=rx,
@@ -1384,16 +1385,22 @@ class ProxySessionController:
                 return False, f"asus_sso failed ({ip_body}): {exc}"
         return True, ip_body
 
-    def start_and_verify(self, *, max_attempts: Optional[int] = None) -> Tuple[bool, str]:
-        """Start proxy session and verify exit IP + ASUS SSO reachability; only apply WinINET after PASS."""
+    def start_and_verify(
+        self,
+        *,
+        max_attempts: Optional[int] = None,
+        check_sso: bool = True,
+    ) -> Tuple[bool, str]:
+        """Start proxy session and verify exit IP (+ optional ASUS SSO reachability); only apply WinINET after PASS."""
         if not self.start(defer_system_proxy=True):
             self._disabled_for_session = True
             self._log("[PROXY] Khong lay duoc proxy nao -> tat proxy (none), chay direct.")
             return False, "khong lay duoc proxy nao"
         eff_attempts = max_attempts if (max_attempts is not None and max_attempts > 0) else max(3, len(self.countries))
+        sso_probe_url = "https://account.asus.com/" if check_sso else ""
         last_err = "unknown"
         for attempt in range(1, eff_attempts + 1):
-            ok_ip, ip_res = self.verify_exit_ip()
+            ok_ip, ip_res = self.verify_exit_ip(sso_url=sso_probe_url)
             if ok_ip:
                 sub = _ip_subnet24(ip_res)
                 if sub and sub in self._failed_subnets:

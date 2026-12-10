@@ -562,7 +562,8 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         prompter = ConsolePrompter()
 
         if proxy_ctrl is not None:
-            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+            # Camoufox uses real Firefox TLS; skip Python urllib sso_url probe (CloudFront resets urllib on VPN IPs).
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify(check_sso=False)
             if not ok_proxy:
                 prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
                 proxy_ctrl = None
@@ -637,7 +638,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         prompter = ConsolePrompter()
         created = 0
         if proxy_ctrl is not None:
-            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify()
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify(check_sso=(not a.camoufox))
             if not ok_proxy:
                 prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
                 proxy_ctrl = None

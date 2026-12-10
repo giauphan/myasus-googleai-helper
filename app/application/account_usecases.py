@@ -947,11 +947,12 @@ def add_products_batch(
                         otp_poll_interval=otp_poll_interval,
                     )
                     det_str = str(login_det or "")
+                    is_rate_limit = ("RATE_LIMIT_WAIT_60S" in det_str) or ("RATE_LIMIT_429" in det_str)
                     is_retryable_login_err = (
                         not ok_login
                         and (
                             det_str.startswith("PAGE_ERROR_")
-                            or "RATE_LIMIT_WAIT_60S" in det_str
+                            or is_rate_limit
                             or "OTP_EXPIRED" in det_str
                             or (det_str.startswith("LOGIN_TIMEOUT") and callable(on_account_rotate))
                         )
@@ -963,12 +964,16 @@ def add_products_batch(
                                 f"proxy_err:{c_email}"
                                 if "PAGE_ERROR_PROXY_FAILED" in det_str
                                 else (
-                                    f"rate_limit_60s:{c_email}"
-                                    if "RATE_LIMIT_WAIT_60S" in det_str
+                                    f"rate_limit_429:{c_email}"
+                                    if "RATE_LIMIT_429" in det_str
                                     else (
-                                        f"login_net_err:{c_email}"
-                                        if det_str.startswith("PAGE_ERROR_")
-                                        else f"login_fail:{c_email}"
+                                        f"rate_limit_60s:{c_email}"
+                                        if "RATE_LIMIT_WAIT_60S" in det_str
+                                        else (
+                                            f"login_net_err:{c_email}"
+                                            if det_str.startswith("PAGE_ERROR_")
+                                            else f"login_fail:{c_email}"
+                                        )
                                     )
                                 )
                             )
@@ -976,8 +981,8 @@ def add_products_batch(
                                 rotated = bool(on_account_rotate(rot_reason))
                             except Exception:
                                 rotated = False
-                        if "RATE_LIMIT_WAIT_60S" in det_str and not rotated:
-                            _say(f"[RATE-LIMIT] ASUS bao cho 1 phut khi dang nhap {c_email} (khong co IP proxy moi) -> tam nghi 65s & thu lai...")
+                        if is_rate_limit and not rotated:
+                            _say(f"[RATE-LIMIT] ASUS rate-limit ({det_str}) khi dang nhap {c_email} (khong co IP proxy moi) -> tam nghi 65s & thu lai...")
                             time.sleep(65.0)
                         else:
                             _say(
