@@ -66,7 +66,6 @@ VALID_STRATEGIES = (
     "sticky_session",
     "lowest_failures",
     "random",
-    "dynamic_clean",
 )
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
@@ -371,7 +370,6 @@ class ProxyGuardClient:
         exclude_ids: Optional[List[str]] = None,
         provider: str = "",
         pool: str = "",
-        dynamic_clean: bool = False,
         mode: str = "upstream",
     ) -> Tuple[Optional[ProxyLease], str]:
         """Call POST /proxies/next and return (ProxyLease | None, detail)."""
@@ -395,8 +393,6 @@ class ProxyGuardClient:
             body["provider"] = provider.strip()
         if pool:
             body["pool"] = pool.strip()
-        if dynamic_clean:
-            body["dynamic_clean"] = True
 
         status, data = self._request_json("POST", "/proxies/next", payload=body)
         if status != 200 or not isinstance(data, dict):
@@ -1165,10 +1161,9 @@ class ProxySessionController:
         use_proxy_guard: bool = False,
         proxy_guard_url: str = DEFAULT_PROXY_GUARD_URL,
         country: str = "",
-        strategy: str = "dynamic_clean",
+        strategy: str = "round_robin",
         tag: str = "",
         session_id: str = "",
-        dynamic_clean: bool = False,
         mode: str = "upstream",
         provider: str = "asus",
         pool: str = "",
@@ -1185,9 +1180,10 @@ class ProxySessionController:
         self.country = ",".join(self.countries)
         self._country_idx = 0
         self.strategy = (strategy or "").strip()
+        if self.strategy not in VALID_STRATEGIES:
+            self.strategy = "round_robin"
         self.tag = (tag or "").strip()
         self.session_id = (session_id or "").strip()
-        self.dynamic_clean = bool(dynamic_clean)
         self.mode = (mode or "upstream").strip().lower()
         self.provider = (provider or "asus").strip()
         self.pool = normalize_proxy_pool(pool)
@@ -1319,7 +1315,6 @@ class ProxySessionController:
                         exclude_ids=eff_excl,
                         provider=self.provider,
                         pool=self.pool,
-                        dynamic_clean=self.dynamic_clean,
                         mode=self.mode,
                     )
                     if lease is None:

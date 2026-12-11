@@ -87,11 +87,10 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
     "use_proxy_guard": true,
     "proxy_guard_url": "https://domain.example/custom/proxy-guard",
     "country": "VN,US,JP,UK",
-    "strategy": "dynamic_clean",
+    "strategy": "round_robin",
     "pool": "residential",
     "tag": "",
     "session_id": "",
-    "dynamic_clean": false,
     "mode": "upstream",
     "fallback_proxy": "",
     "fallback_file": "",
@@ -123,14 +122,14 @@ Copy `config\accounts_config.example.json` to `config\accounts_config.json` (and
 ```powershell
 # Verify Proxy Guard lease, live exit IP, and account.asus.com reachability
 python .\account_manager.py --proxy-guard --check-proxy
-python .\redeem_worker.py --proxy-guard --proxy-country VN,US,JP,UK --proxy-strategy dynamic_clean --check-proxy
+python .\redeem_worker.py --proxy-guard --proxy-country VN,US,JP,UK --proxy-strategy round_robin --check-proxy
 
 # Run with direct/fallback proxy or proxy list file (proxies.txt)
 python .\redeem_worker.py --proxy "http://user:pass@host:port" --check-proxy
 python .\redeem_worker.py --proxy-guard --proxy-file .\proxies.txt
 ```
 
-Supported Proxy Guard strategies: `dynamic_clean` (default), `lowest_failures`, `round_robin`, `sticky_session`, `random`.
+Supported Proxy Guard strategies: `round_robin` (default), `lowest_failures`, `sticky_session`, `random`.
 Health telemetry (`success`, `407`, `429`/`403`) is reported automatically back to `POST /proxies/report`.
 
 ---

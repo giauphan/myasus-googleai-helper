@@ -60,11 +60,10 @@ class ProxyConfig:
     use_proxy_guard: bool = True
     proxy_guard_url: str = "https://domain.example/custom/proxy-guard"
     country: str = ""
-    strategy: str = "dynamic_clean"
+    strategy: str = "round_robin"
     pool: str = ""
     tag: str = ""
     session_id: str = ""
-    dynamic_clean: bool = False
     mode: str = "upstream"
     fallback_proxy: str = ""
     fallback_file: str = ""
