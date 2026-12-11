@@ -184,3 +184,33 @@ def test_relay_never_leaks_407_to_browser():
         stop.set()
         relay.stop()
         srv.close()
+
+
+def test_webview_cleanup_never_closes_myasus_targets_by_default(monkeypatch):
+    import os
+    from app.infrastructure.webview2_cdp import WebView2CdpClient
+
+    os.environ.pop("MYASUS_CLOSE_DUP_SSO", None)
+    os.environ.pop("MYASUS_NO_WEBVIEW_CLEANUP", None)
+    client = WebView2CdpClient(port=9222)
+    targets = [
+        {"id": "e1", "type": "page", "url": "chrome-error://chromewebdata/", "title": "", "webSocketDebuggerUrl": "ws://e"},
+        {"id": "s1", "type": "page", "url": "https://account.asus.com/tw/loginform.aspx", "title": "ASUS Account", "webSocketDebuggerUrl": "ws://1"},
+        {"id": "s2", "type": "page", "url": "https://account.asus.com/tw/signup.aspx", "title": "ASUS Account", "webSocketDebuggerUrl": "ws://2"},
+    ]
+    closed = []
+    client.list_targets = lambda timeout=1.0: targets
+    client.close_target = lambda tid, ws="": (closed.append(tid) or True)
+    assert client.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=0) == 0
+    assert closed == []
+    os.environ["MYASUS_CLOSE_DUP_SSO"] = "1"
+    try:
+        assert client.cleanup_extra_sso_targets(keep_ws="ws://1", close_errors=True, max_keep_sso=1) == 2
+        assert set(closed) == {"e1", "s2"}
+        os.environ["MYASUS_NO_WEBVIEW_CLEANUP"] = "1"
+        closed.clear()
+        assert client.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=0) == 0
+        assert closed == []
+    finally:
+        os.environ.pop("MYASUS_CLOSE_DUP_SSO", None)
+        os.environ.pop("MYASUS_NO_WEBVIEW_CLEANUP", None)

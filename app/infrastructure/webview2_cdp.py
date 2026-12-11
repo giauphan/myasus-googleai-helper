@@ -253,7 +253,15 @@ class WebView2CdpClient:
         close_errors: bool = True,
         max_keep_sso: int = 1,
     ) -> int:
-        """Close duplicate ASUS SSO popups and chrome-error WebView2 targets so memory does not bloat."""
+        """Close duplicate ASUS SSO popups and chrome-error WebView2 targets so memory does not bloat.
+
+        Closing a WebView2 target that MyASUS itself still owns freezes MyASUS ("Not Responding" + dimmed modal),
+        so this is opt-in only: set MYASUS_CLOSE_DUP_SSO=1. Default is a no-op; recover_error_page() reloads instead.
+        """
+        if os.environ.get("MYASUS_NO_WEBVIEW_CLEANUP", "").strip() == "1":
+            return 0
+        if os.environ.get("MYASUS_CLOSE_DUP_SSO", "").strip() != "1":
+            return 0
         targets = self.list_targets(timeout=1.0)
         if not targets:
             return 0

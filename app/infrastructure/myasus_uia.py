@@ -966,6 +966,9 @@ function Find-SsoCandidateWindows {
 }
 
 function Close-StaleSsoPopups([int]$maxKeep = 1) {
+  # Never touch windows owned by MyASUS / its WebView2 (closing them freezes MyASUS with a dimmed modal).
+  # Only close duplicate SSO tabs in real standalone browsers, and only when explicitly opted in.
+  if ($env:MYASUS_NO_WEBVIEW_CLEANUP -eq '1' -or $env:MYASUS_CLOSE_DUP_SSO -ne '1') { return 0 }
   $top = $AE::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
   $popups = @()
   for ($i = 0; $i -lt $top.Count; $i++) {
@@ -978,10 +981,8 @@ function Close-StaleSsoPopups([int]$maxKeep = 1) {
     if ($pid0 -gt 0) {
       try { $pname = (Get-Process -Id $pid0 -ErrorAction SilentlyContinue).ProcessName } catch {}
     }
-    if ($pname -match 'AsusMyASUS|ApplicationFrameHost' -or $nm -match '^MyASUS$') { continue }
-    if ($nm -match '加入華碩帳號|登入華碩帳號|ASUS Account|account\.asus\.com|Sign up.*ASUS|馬上加入') {
-      $popups += $w
-    } elseif ($nm -match '華碩|ASUS' -and $pname -match 'msedge|webview') {
+    if ($pname -match 'AsusMyASUS|ApplicationFrameHost|webview' -or $nm -match '^MyASUS\b') { continue }
+    if ($pname -match '^(msedge|chrome|firefox|brave|opera)$' -and $nm -match '華碩|ASUS|account\.asus\.com') {
       $popups += $w
     }
   }
@@ -1747,7 +1748,6 @@ function Logout-CurrentMyAsus($w) {
     if ($confirmed) { break }
   }
   Start-Sleep -Milliseconds 1000
-  Close-StaleSsoPopups 0 | Out-Null
   $after = Get-CurrentAccountEmail (Ensure-UserCenter (Get-Win))
   Log ('CURRENT_ACCOUNT=' + $after)
   return (-not [bool]$after)
@@ -2509,7 +2509,9 @@ class PowerShellMyAsusUiDriver:
         max_keep_sso: int = 1,
         kill_orphans: bool = True,
     ) -> int:
-        """Prune excess MyASUS SSO WebView2 targets and orphaned ASUSPCAssistant msedgewebview2 processes."""
+        """Prune orphaned ASUSPCAssistant msedgewebview2 processes (parent already dead). Never closes live MyASUS windows."""
+        if os.environ.get("MYASUS_NO_WEBVIEW_CLEANUP", "").strip() == "1":
+            return 0
         cleaned = 0
         try:
             cleaned += int(
@@ -2547,10 +2549,6 @@ class PowerShellMyAsusUiDriver:
 
     def restart_app(self, wait_sec: float = 12.0) -> bool:
         """Force-close AsusMyASUS.exe and its WebView2 tree and relaunch cleanly."""
-        try:
-            self.cdp.cleanup_extra_sso_targets(close_errors=True, max_keep_sso=0)
-        except Exception:
-            pass
         try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/IM", "AsusMyASUS.exe"],
