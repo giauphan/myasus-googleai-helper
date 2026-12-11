@@ -16,6 +16,7 @@
     "country": "VN,US,JP,UK",
     "strategy": "dynamic_clean",
     "pool": "residential",
+    "round_robin": false,
     "tag": "",
     "session_id": "",
     "dynamic_clean": false,

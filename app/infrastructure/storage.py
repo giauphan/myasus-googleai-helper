@@ -656,6 +656,7 @@ def load_otp_config(path: str) -> OtpConfig:
         fallback_proxy=str(p_raw.get("fallback_proxy") or "").strip(),
         fallback_file=str(p_raw.get("fallback_file") or "").strip(),
         rotate_per_device=bool(p_raw.get("rotate_per_device", False)),
+        round_robin=bool(p_raw.get("round_robin", False)),
         apply_system_proxy=bool(p_raw.get("apply_system_proxy", True)),
     )
     r_raw = raw.get("redis") if isinstance(raw.get("redis"), dict) else {}

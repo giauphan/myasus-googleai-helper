@@ -630,6 +630,8 @@ class LocalAuthProxyRelay:
         self._port: int = 0
         self._stop_ev = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        self._tunnels_lock = threading.Lock()
+        self._active_tunnels = set()
         self._stats_lock = threading.Lock()
         self._forwarded = 0
         self._bytes_tx = 0
@@ -648,9 +650,32 @@ class LocalAuthProxyRelay:
     def local_url(self) -> str:
         return f"http://127.0.0.1:{self._port}"
 
-    def set_lease(self, lease: Optional[ProxyLease]) -> None:
+    def set_lease(self, lease: Optional[ProxyLease], *, drop_existing_tunnels: bool = True) -> None:
+        def _key(l: Optional[ProxyLease]):
+            return None if l is None else (l.protocol, l.host, l.port, l.username, l.password, l.proxy_id)
+
         with self._lock:
+            changed = _key(self._lease) != _key(lease)
             self._lease = lease
+        if drop_existing_tunnels and changed:
+            self.close_active_tunnels()
+
+    def close_active_tunnels(self) -> int:
+        """Close pooled CONNECT tunnels so browsers/WebView2 reconnect through the newly leased proxy IP."""
+        with self._tunnels_lock:
+            pairs = list(self._active_tunnels)
+            self._active_tunnels.clear()
+        for pair in pairs:
+            for s in pair:
+                try:
+                    s.shutdown(socket.SHUT_RDWR)
+                except Exception:
+                    pass
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        return len(pairs)
 
     def get_lease(self) -> Optional[ProxyLease]:
         with self._lock:
@@ -689,6 +714,7 @@ class LocalAuthProxyRelay:
                 srv.close()
             except Exception:
                 pass
+        self.close_active_tunnels()
 
     def _accept_loop(self) -> None:
         while not self._stop_ev.is_set() and self._srv is not None:
@@ -707,6 +733,16 @@ class LocalAuthProxyRelay:
             self._bytes_rx += rx
 
     def _pipe(self, a: socket.socket, b: socket.socket) -> None:
+        pair = (a, b)
+        with self._tunnels_lock:
+            self._active_tunnels.add(pair)
+        try:
+            self._pipe_loop(a, b)
+        finally:
+            with self._tunnels_lock:
+                self._active_tunnels.discard(pair)
+
+    def _pipe_loop(self, a: socket.socket, b: socket.socket) -> None:
         a.setblocking(False)
         b.setblocking(False)
         sockets = [a, b]
@@ -1140,6 +1176,7 @@ class ProxySessionController:
         fallback_file: str = "",
         apply_system_proxy: bool = True,
         rotate_per_device: bool = False,
+        round_robin: bool = False,
         logger=None,
     ):
         self.use_proxy_guard = bool(use_proxy_guard)
@@ -1156,6 +1193,11 @@ class ProxySessionController:
         self.pool = normalize_proxy_pool(pool)
         self.apply_system_proxy = bool(apply_system_proxy)
         self.rotate_per_device = bool(rotate_per_device)
+        self.round_robin = bool(round_robin)
+        self._rr_used: List[str] = []
+        if self.round_robin:
+            self.strategy = "round_robin"
+            self.rotate_per_device = True
         self.logger = logger
         self._failed_proxy_ids: List[str] = []
         self._failed_host_families = set()
@@ -1225,6 +1267,26 @@ class ProxySessionController:
         return False
 
     def _pick_lease(
+        self,
+        session_override: str = "",
+        extra_exclude_ids: Optional[List[str]] = None,
+    ) -> Tuple[Optional[ProxyLease], str]:
+        """Pick a lease; in round-robin mode never reuse a proxy until every proxy in the pool has been used once."""
+        if not self.round_robin:
+            return self._pick_lease_once(session_override, extra_exclude_ids)
+        excl = list(dict.fromkeys(list(extra_exclude_ids or []) + list(self._rr_used)))
+        lease, src = self._pick_lease_once(session_override, excl)
+        if lease is None and self._rr_used:
+            self._rr_used = []
+            self._log("[PROXY] Round-robin: da di het pool -> bat dau vong moi.")
+            lease, src = self._pick_lease_once(session_override, list(extra_exclude_ids or []))
+        if lease is not None and lease.proxy_id and lease.proxy_id not in self._rr_used:
+            self._rr_used.append(lease.proxy_id)
+            if len(self._rr_used) > 200:
+                self._rr_used = self._rr_used[-200:]
+        return lease, src
+
+    def _pick_lease_once(
         self,
         session_override: str = "",
         extra_exclude_ids: Optional[List[str]] = None,
@@ -1337,6 +1399,7 @@ class ProxySessionController:
         want_different_ip = bool(
             exclude_current
             or is_fail_reason
+            or self.round_robin
             or reason_low.startswith(("create_account", "add_products", "switch_owner", "switch_account"))
         )
         # Flush any recorded stats for the previous lease before rotating.

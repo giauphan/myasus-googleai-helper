@@ -435,6 +435,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard, hoac nhieu ma cach nhau dau phay de round-robin (vd: VN,US,JP,UK)")
     ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy")
     ap.add_argument("--proxy-pool", default="", help="Loc pool Proxy Guard (vd: residential, surfshark, static_ip, hoac all de bo loc)")
+    ap.add_argument("--proxy-round-robin", action="store_true", help="Xoay vong qua tung proxy trong pool (khong dung lai proxy cu cho den khi di het pool) thay vi giu 1 proxy")
     ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip)")
     ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")
     ap.add_argument("--proxy-dynamic-clean", action="store_true", help="Bat dynamic_clean=true cho Proxy Guard")
@@ -447,7 +448,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     a = ap.parse_args(argv)
 
     cfg_proxy = load_otp_config(a.config).proxy
-    cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_pool or a.proxy_tag or a.proxy_dynamic_clean)
+    cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_pool or a.proxy_tag or a.proxy_dynamic_clean or a.proxy_round_robin)
     cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
     proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
     proxy_ctrl = None
@@ -467,6 +468,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
             strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "dynamic_clean"),
             pool=eff_pool,
+            round_robin=bool(a.proxy_round_robin or (cfg_proxy.round_robin if cfg_proxy else False)),
             tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),
             session_id=(a.proxy_session or (cfg_proxy.session_id if cfg_proxy else "")),
             dynamic_clean=bool(a.proxy_dynamic_clean or (cfg_proxy.dynamic_clean if cfg_proxy else False)),

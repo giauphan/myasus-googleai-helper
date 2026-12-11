@@ -497,6 +497,7 @@ class AccountSwitcher:
                         return cur0_after
                     continue
                 self._rate_limit_until = time.time() + max(0.0, float(self._rate_limit_cooldown_sec))
+                self._notify_account_rotate("rate_limit_60s:%s" % norm_target)
                 break
 
             if sso_state == "otp_expired":
