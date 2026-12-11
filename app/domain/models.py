@@ -69,7 +69,7 @@ class ProxyConfig:
     fallback_proxy: str = ""
     fallback_file: str = ""
     rotate_per_device: bool = False
-    round_robin: bool = False
+    round_robin: bool = True
     apply_system_proxy: bool = True
 
 

@@ -1197,7 +1197,6 @@ class ProxySessionController:
         self._rr_used: List[str] = []
         if self.round_robin:
             self.strategy = "round_robin"
-            self.rotate_per_device = True
         self.logger = logger
         self._failed_proxy_ids: List[str] = []
         self._failed_host_families = set()
