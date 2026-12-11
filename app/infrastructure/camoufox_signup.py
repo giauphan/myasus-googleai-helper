@@ -17,6 +17,21 @@ TW_ASUS_SIGNUP_URL = "https://account.asus.com/tw/signup.aspx"
 DEFAULT_ASUS_PRODUCT_REG_URL = "https://account.asus.com/en/product_reg.aspx"
 TW_ASUS_PRODUCT_REG_URL = "https://account.asus.com/tw/product_reg.aspx"
 
+# Browser locale/timezone matching the proxy exit country (a VN/US IP with a mismatching timezone/language
+# looks like a bot to ASUS reCAPTCHA, which then silently ignores the login submit).
+_GEO_CONTEXT = {
+    "VN": {"locale": "vi-VN", "timezone_id": "Asia/Ho_Chi_Minh"},
+    "US": {"locale": "en-US", "timezone_id": "America/New_York"},
+    "JP": {"locale": "ja-JP", "timezone_id": "Asia/Tokyo"},
+    "GB": {"locale": "en-GB", "timezone_id": "Europe/London"},
+    "UK": {"locale": "en-GB", "timezone_id": "Europe/London"},
+    "TW": {"locale": "zh-TW", "timezone_id": "Asia/Taipei"},
+}
+
+
+def geo_context_kwargs(country: str) -> dict:
+    return dict(_GEO_CONTEXT.get((country or "").strip().upper(), {}))
+
 
 class CamoufoxAsusAccountDriver:
     """Drives Camoufox (Playwright Firefox) against ASUS signup page, matching MyAsusUiPort for account creation."""
@@ -27,11 +42,13 @@ class CamoufoxAsusAccountDriver:
         signup_url: str = DEFAULT_ASUS_SIGNUP_URL,
         headless: bool = False,
         proxy_server: str = "",
+        geo_country: str = "",
         logger=None,
     ):
         self.signup_url = (signup_url or DEFAULT_ASUS_SIGNUP_URL).strip()
         self.headless = bool(headless)
         self.proxy_server = (proxy_server or "").strip()
+        self.geo_country = (geo_country or "").strip().upper()
         self.logger = logger
         self._cm = None
         self._browser = None
@@ -39,6 +56,12 @@ class CamoufoxAsusAccountDriver:
         self._page = None
         self._last_email = ""
         self._started = False
+
+    def _ctx_kwargs(self) -> dict:
+        kw = {"proxy": {"server": self.proxy_server}} if self.proxy_server else {}
+        if self.proxy_server and self.geo_country:
+            kw.update(geo_context_kwargs(self.geo_country))
+        return kw
 
     def _log(self, msg: str) -> None:
         if self.logger:
@@ -81,7 +104,7 @@ class CamoufoxAsusAccountDriver:
             raise RuntimeError(f"Khong khoi dong duoc Camoufox: {exc}") from exc
 
         if hasattr(self._browser, "new_context"):
-            ctx_kwargs = {"proxy": {"server": self.proxy_server}} if self.proxy_server else {}
+            ctx_kwargs = self._ctx_kwargs()
             try:
                 self._context = self._browser.new_context(**ctx_kwargs)
             except Exception:
@@ -187,7 +210,7 @@ class CamoufoxAsusAccountDriver:
             return True
         old_ctx = self._context
         try:
-            ctx_kwargs = {"proxy": {"server": self.proxy_server}} if self.proxy_server else {}
+            ctx_kwargs = self._ctx_kwargs()
             try:
                 new_ctx = self._browser.new_context(**ctx_kwargs)
             except Exception:
@@ -760,7 +783,7 @@ class CamoufoxAsusAccountDriver:
             otp_handled = False
             otp_submit_at = 0.0
             otp_reclicked = False
-            wait_end = time.time() + 25.0
+            wait_end = time.time() + (45.0 if self.proxy_server else 25.0)
             while time.time() < wait_end:
                 time.sleep(0.6)
                 if rate_hit["status"] == 429:
@@ -855,7 +878,26 @@ class CamoufoxAsusAccountDriver:
                 time.sleep(1.0)
                 self._log(f"[CAMOUFOX] Login OK -> {page.url}")
                 return True, "logged_in"
-            return False, f"LOGIN_TIMEOUT ({page.url})"
+            snippet = ""
+            captcha = False
+            try:
+                diag = page.evaluate(
+                    """() => {
+                      const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                      const f = Array.from(document.querySelectorAll('iframe[src*="recaptcha"]')).some(el => {
+                        const r = el.getBoundingClientRect();
+                        return /bframe/.test(el.src || '') && r.width > 100 && r.height > 100;
+                      });
+                      return { t: t.replace(/\\s+/g, ' ').trim().slice(0, 160), captcha: f };
+                    }"""
+                ) or {}
+                snippet = str(diag.get("t") or "")
+                captcha = bool(diag.get("captcha"))
+            except Exception:
+                pass
+            if captcha:
+                return False, f"CAPTCHA_CHALLENGE ({page.url})"
+            return False, f"LOGIN_TIMEOUT ({page.url}) page_text={snippet!r}"
         finally:
             try:
                 page.remove_listener("response", _on_login_resp)

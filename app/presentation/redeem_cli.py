@@ -121,9 +121,12 @@ def build_redeem_service(
     if cookie_login and login_otp_client is not None:
         def cookie_login_fn(email_addr: str, password: str):
             relay_url = ""
+            geo_country = ""
             if proxy_controller is not None and getattr(proxy_controller, "active", False):
                 relay_url = proxy_controller._relay.local_url
-            browser = CamoufoxAsusAccountDriver(headless=False, proxy_server=relay_url, logger=logger)
+                cur_lease = proxy_controller.current_lease
+                geo_country = (cur_lease.country if cur_lease is not None else "") or ""
+            browser = CamoufoxAsusAccountDriver(headless=False, proxy_server=relay_url, geo_country=geo_country, logger=logger)
             try:
                 ok_b, det_b = browser.login_account(
                     email_addr,

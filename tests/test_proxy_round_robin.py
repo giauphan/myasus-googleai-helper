@@ -94,6 +94,13 @@ def test_config_defaults_round_robin_true(tmp_path):
     assert load_otp_config(str(cfg)).proxy.round_robin is True
 
 
+def _wait_until(cond, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end and not cond():
+        time.sleep(0.05)
+    return cond()
+
+
 def _tunnel_upstream():
     srv = socket.socket()
     srv.bind(("127.0.0.1", 0))
@@ -131,13 +138,13 @@ def test_relay_closes_tunnels_only_when_lease_changes():
         c = socket.create_connection(("127.0.0.1", rport), timeout=5)
         c.sendall(b"CONNECT account.asus.com:443 HTTP/1.1\r\nHost: account.asus.com:443\r\n\r\n")
         assert b"200" in c.recv(4096)
-        time.sleep(0.4)
+        _wait_until(lambda: len(relay._active_tunnels) == 1)
         assert len(relay._active_tunnels) == 1
         relay.set_lease(_lease("a", port=port_up))
-        time.sleep(0.2)
+        time.sleep(0.3)
         assert len(relay._active_tunnels) == 1
         relay.set_lease(l2)
-        time.sleep(0.6)
+        _wait_until(lambda: len(relay._active_tunnels) == 0)
         assert len(relay._active_tunnels) == 0
         c.settimeout(3)
         assert c.recv(10) == b""
@@ -391,3 +398,16 @@ def test_switcher_without_password_or_fn_uses_form_only():
     sw2, calls2 = _switcher_for_cookie_tests(lambda e, p: (True, "x"))
     sw2._try_switch_or_prepare_login("a@domain.example", "", "")
     assert calls2 == ["prepare_form"]
+
+
+def test_camoufox_context_matches_proxy_country():
+    from app.infrastructure.camoufox_signup import CamoufoxAsusAccountDriver, geo_context_kwargs
+
+    assert geo_context_kwargs("vn") == {"locale": "vi-VN", "timezone_id": "Asia/Ho_Chi_Minh"}
+    assert geo_context_kwargs("XX") == {}
+    d = CamoufoxAsusAccountDriver(proxy_server="http://127.0.0.1:1", geo_country="us")
+    kw = d._ctx_kwargs()
+    assert kw["proxy"] == {"server": "http://127.0.0.1:1"}
+    assert kw["locale"] == "en-US" and kw["timezone_id"] == "America/New_York"
+    direct = CamoufoxAsusAccountDriver(geo_country="us")
+    assert direct._ctx_kwargs() == {}  # no proxy -> keep the real machine locale/timezone
