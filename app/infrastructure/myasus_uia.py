@@ -2736,6 +2736,36 @@ class PowerShellMyAsusUiDriver:
             return cdp_retry
         return False, (acct or detail)
 
+    def login_via_cookies(self, email_addr: str, password: str, cookies, wait_sec: float = 30.0):
+        """Log MyASUS into `email_addr` by importing ASUS cookies captured from a Camoufox login.
+
+        Flow: logout current account -> import cookies into the MyASUS WebView2 profile via CDP ->
+        open the MyASUS SSO login view (falls back to the normal password/OTP flow if cookies are rejected)
+        -> poll until MyASUS shows the target account.
+        Returns (ok, detail).
+        """
+        target = (email_addr or "").strip().lower()
+        if not cookies:
+            return False, "NO_COOKIES"
+        if not self.cdp.is_available():
+            return False, "CDP_UNAVAILABLE (bat WebView2 remote-debugging-port 9222 va khoi dong lai MyASUS)"
+        cur = (self.probe_current_account() or "").strip().lower()
+        if cur and cur != target:
+            self.logout_current_account()
+        # Import AFTER logout: logout clears account.asus.com site data and would wipe imported cookies.
+        sent = self.cdp.import_cookies(cookies)
+        if sent <= 0:
+            return False, "CDP_COOKIE_IMPORT_FAILED"
+        self._log("[COOKIE-LOGIN] Da nap %d cookie *.asus.com vao WebView2 cua MyASUS." % sent)
+        prepped, det = self.prepare_login_form(target, password or "")
+        deadline = time.time() + max(5.0, float(wait_sec))
+        while time.time() < deadline:
+            acct = (self.probe_current_account() or "").strip().lower()
+            if acct == target:
+                return True, "cookie_login_ok"
+            time.sleep(1.5)
+        return False, "COOKIE_LOGIN_NOT_CONFIRMED (%s)" % (det or ("prepared" if prepped else "not_prepared"))
+
     def prepare_register_form(self, email_addr: str, password: str):
         self.cleanup_webview2_bloat(close_errors=True, max_keep_sso=1, kill_orphans=False)
         cdp_res = self.cdp.prepare_register_form(email_addr, password)

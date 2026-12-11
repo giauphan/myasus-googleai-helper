@@ -214,3 +214,82 @@ def test_webview_cleanup_never_closes_myasus_targets_by_default(monkeypatch):
     finally:
         os.environ.pop("MYASUS_CLOSE_DUP_SSO", None)
         os.environ.pop("MYASUS_NO_WEBVIEW_CLEANUP", None)
+
+
+def test_playwright_cookies_to_cdp_filters_and_maps():
+    from app.infrastructure.webview2_cdp import playwright_cookies_to_cdp
+
+    raw = [
+        {"name": "aticket", "value": "abc", "domain": ".asus.com", "path": "/", "expires": 1900000000.5,
+         "httpOnly": True, "secure": True, "sameSite": "Lax"},
+        {"name": "sess", "value": "x", "domain": "account.asus.com", "path": "/tw", "expires": -1,
+         "httpOnly": False, "secure": False, "sameSite": "None"},
+        {"name": "other", "value": "y", "domain": ".google.com", "path": "/", "expires": -1},
+        {"name": "", "value": "z", "domain": ".asus.com"},
+        {"name": "fake", "value": "q", "domain": "notasus.com"},
+    ]
+    out = playwright_cookies_to_cdp(raw)
+    assert [c["name"] for c in out] == ["aticket", "sess"]
+    assert out[0]["expires"] == 1900000000.5 and out[0]["sameSite"] == "Lax" and out[0]["httpOnly"] is True
+    assert "expires" not in out[1]
+    assert out[1]["sameSite"] == "None" and out[1]["secure"] is True
+
+
+def _bare_driver(logged_after_import, cdp_ok=True, import_count=3):
+    from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
+
+    d = PowerShellMyAsusUiDriver.__new__(PowerShellMyAsusUiDriver)
+    calls = []
+
+    class Cdp:
+        def is_available(self):
+            return cdp_ok
+
+        def import_cookies(self, cookies):
+            calls.append(("import", len(cookies)))
+            return import_count
+
+    state = {"acct": "old@domain.example"}
+    d.cdp = Cdp()
+    d._log = lambda m: None
+    d.probe_current_account = lambda: state["acct"]
+
+    def logout():
+        calls.append(("logout",))
+        state["acct"] = ""
+        return True, ""
+
+    def prepare(email, pw=""):
+        calls.append(("prepare", email))
+        if logged_after_import:
+            state["acct"] = email
+        return True, "clicked=True"
+
+    d.logout_current_account = logout
+    d.prepare_login_form = prepare
+    return d, calls
+
+
+def test_login_via_cookies_orders_logout_before_import_and_confirms(monkeypatch):
+    import time as _t
+
+    monkeypatch.setattr(_t, "sleep", lambda s: None)
+    d, calls = _bare_driver(logged_after_import=True)
+    ok, det = d.login_via_cookies("new@domain.example", "pw", [{"name": "a"}], wait_sec=5)
+    assert ok and det == "cookie_login_ok"
+    assert [c[0] for c in calls] == ["logout", "import", "prepare"]
+
+
+def test_login_via_cookies_failure_modes(monkeypatch):
+    import time as _t
+
+    monkeypatch.setattr(_t, "sleep", lambda s: None)
+    d, _ = _bare_driver(logged_after_import=True)
+    assert d.login_via_cookies("a@domain.example", "pw", [])[1] == "NO_COOKIES"
+    d, _ = _bare_driver(logged_after_import=True, cdp_ok=False)
+    assert d.login_via_cookies("a@domain.example", "pw", [{"name": "a"}])[1].startswith("CDP_UNAVAILABLE")
+    d, _ = _bare_driver(logged_after_import=True, import_count=0)
+    assert d.login_via_cookies("a@domain.example", "pw", [{"name": "a"}])[1] == "CDP_COOKIE_IMPORT_FAILED"
+    d, _ = _bare_driver(logged_after_import=False)
+    ok, det = d.login_via_cookies("a@domain.example", "pw", [{"name": "a"}], wait_sec=5)
+    assert not ok and det.startswith("COOKIE_LOGIN_NOT_CONFIRMED")

@@ -149,6 +149,24 @@ class CamoufoxAsusAccountDriver:
             pass
         return "", "none"
 
+    def export_cookies(self, domain_suffix: str = "asus.com"):
+        """Return cookies for *.asus.com from the current Camoufox context (after a successful login)."""
+        page = self._page
+        if page is None:
+            return []
+        try:
+            ctx = page.context
+            raw = ctx.cookies()
+        except Exception:
+            return []
+        suffix = (domain_suffix or "").lower().lstrip(".")
+        out = []
+        for c in raw or []:
+            dom = str(c.get("domain") or "").lower().lstrip(".")
+            if not suffix or dom == suffix or dom.endswith("." + suffix):
+                out.append(dict(c))
+        return out
+
     def logout_current_account(self) -> Tuple[bool, str]:
         if not self.is_running():
             return True, ""

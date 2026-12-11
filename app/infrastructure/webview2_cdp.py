@@ -28,6 +28,43 @@ _RATE_LIMIT_RE = re.compile(
 )
 
 
+def playwright_cookies_to_cdp(cookies: List[Dict[str, Any]], domain_suffix: str = "asus.com") -> List[Dict[str, Any]]:
+    """Convert Playwright/Camoufox cookies into CDP Network.CookieParam dicts (only *.asus.com by default)."""
+    out: List[Dict[str, Any]] = []
+    suffix = (domain_suffix or "").lower().lstrip(".")
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "")
+        domain = str(c.get("domain") or "").strip()
+        if not name or not domain:
+            continue
+        dom_l = domain.lower().lstrip(".")
+        if suffix and not (dom_l == suffix or dom_l.endswith("." + suffix)):
+            continue
+        item: Dict[str, Any] = {
+            "name": name,
+            "value": str(c.get("value") if c.get("value") is not None else ""),
+            "domain": domain,
+            "path": str(c.get("path") or "/"),
+            "secure": bool(c.get("secure", False)),
+            "httpOnly": bool(c.get("httpOnly", False)),
+        }
+        ss = str(c.get("sameSite") or "").strip().capitalize()
+        if ss in ("Strict", "Lax", "None"):
+            item["sameSite"] = ss
+            if ss == "None":
+                item["secure"] = True
+        try:
+            exp = float(c.get("expires", -1))
+        except (TypeError, ValueError):
+            exp = -1.0
+        if exp > 0:
+            item["expires"] = exp
+        out.append(item)
+    return out
+
+
 class CdpConnectionError(OSError):
     """Raised when CDP port is unreachable or WebSocket upgrade fails."""
 
@@ -518,6 +555,24 @@ class WebView2CdpClient:
     def has_visible_sso_form(self) -> bool:
         """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
         return bool(self.get_sso_view_state())
+
+    def import_cookies(self, cookies: List[Dict[str, Any]]) -> int:
+        """Inject Camoufox/Playwright cookies for *.asus.com into the MyASUS WebView2 profile. Returns cookies sent."""
+        params = playwright_cookies_to_cdp(cookies)
+        if not params:
+            return 0
+        for t in self.list_targets(timeout=1.0):
+            ws = str(t.get("webSocketDebuggerUrl") or "")
+            ttype = (t.get("type") or "").lower()
+            if not ws or ttype in ("service_worker", "shared_worker", "worker"):
+                continue
+            for method in ("Storage.setCookies", "Network.setCookies"):
+                try:
+                    _cdp_rpc(ws, method, {"cookies": params}, timeout=5.0)
+                    return len(params)
+                except Exception:
+                    continue
+        return 0
 
     def clear_asus_sso_data(self) -> int:
         """Clear cookies/storage/cache ONLY for https://account.asus.com inside MyASUS WebView2."""

@@ -415,6 +415,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
     ap.add_argument("--limit", type=int, default=0, help="Gioi han so SN dang ky trong 1 luot --add-products (0 = khong gioi han)")
     ap.add_argument("--product-reg-url", default="", help="URL trang dang ky san pham cho --add-products (mac dinh: .../vn/product_reg.aspx hoac .../tw/product_reg.aspx khi dung --tw)")
     ap.add_argument("--no-redis", action="store_true", help="Tat dong bo Redis cho --add-products")
+    ap.add_argument("--cookie-login", action="store_true", help="Dang nhap tai khoan (--account) bang Camoufox (tu dong OTP) roi nap cookie *.asus.com vao WebView2 cua MyASUS de MyASUS tu dang nhap (thu nghiem)")
     ap.add_argument("--camoufox", action="store_true", help="Dung trinh duyet Camoufox mo https://account.asus.com/vn/signup.aspx de tao tai khoan (khong can MyASUS UI)")
     ap.add_argument("--tw", action="store_true", help="Dung trang dang ky ASUS Taiwan (https://account.asus.com/tw/signup.aspx) cho --camoufox")
     ap.add_argument("--signup-url", default="", help="URL trang dang ky ASUS cho --camoufox (mac dinh: %s)" % DEFAULT_ASUS_SIGNUP_URL)
@@ -474,7 +475,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
             fallback_proxy=eff_fb_proxy,
             fallback_file=eff_fb_file,
-            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (not a.camoufox) and (not a.add_products) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
+            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (not a.camoufox) and (not a.add_products) and (not a.cookie_login) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
         )
 
     if a.check_proxy:
@@ -521,7 +522,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
             if proxy_ctrl is not None:
                 proxy_ctrl.stop()
 
-    if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add and not a.add_products):
+    if a.list or (not a.test_imap and not a.wait_otp and not a.create_account and not a.add and not a.add_products and not a.cookie_login):
         state_file = os.path.join(base_dir, "device_state.json")
         state_items = JsonDeviceStateStore(state_file).items if os.path.exists(state_file) else None
         print(format_account_summary(pool, state_items=state_items))
@@ -554,6 +555,50 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
         clipboard.copy(code)
         print("OTP=%s (to=%s, subject=%s) [copied]" % (code, to_hdr, subj))
         return 0
+
+    if a.cookie_login:
+        email_target = normalize_email(a.account)
+        if not email_target:
+            print("[ERR] --cookie-login can --account <email>")
+            return 2
+        rec = pool.accounts.get(email_target) or {}
+        pw = (rec.get("password") or a.password or cfg.default_account_password or "").strip()
+        if not pw:
+            print("[ERR] Khong co mat khau cho %s (them vao accounts.json hoac dung --password)." % email_target)
+            return 2
+        prompter = ConsolePrompter()
+        if proxy_ctrl is not None:
+            ok_proxy, proxy_detail = proxy_ctrl.start_and_verify(check_sso=False)
+            if not ok_proxy:
+                prompter.print_line(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
+                proxy_ctrl = None
+        relay_url = proxy_ctrl._relay.local_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+        entry_url = (a.product_reg_url or "").strip() or (TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL)
+        browser = CamoufoxAsusAccountDriver(headless=a.headless, proxy_server=relay_url)
+        try:
+            ok_login, det = browser.login_account(
+                email_target,
+                pw,
+                login_url=entry_url,
+                otp_client=otp_client,
+                otp_timeout_sec=cfg.otp_timeout_sec,
+                otp_poll_interval=cfg.otp_poll_interval_sec,
+            )
+            if not ok_login:
+                print("[ERR] Camoufox dang nhap that bai: %s" % det)
+                return 1
+            cookies = browser.export_cookies()
+        finally:
+            browser.close()
+            if proxy_ctrl is not None:
+                proxy_ctrl.stop()
+        print("[COOKIE-LOGIN] Lay duoc %d cookie *.asus.com tu Camoufox." % len(cookies))
+        ui = PowerShellMyAsusUiDriver(base_dir=base_dir, stop_file=os.path.join(base_dir, "redeem.stop"))
+        ok_my, det_my = ui.login_via_cookies(email_target, pw, cookies)
+        print("[COOKIE-LOGIN] %s -> %s (%s)" % (email_target, "OK" if ok_my else "FAIL", det_my))
+        if ok_my:
+            print("Tiep theo: python .\\redeem_worker.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8")
+        return 0 if ok_my else 1
 
     if a.add_products:
         base_dir = infer_project_root(a.accounts)
