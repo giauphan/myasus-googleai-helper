@@ -230,6 +230,7 @@ class AccountSwitcher:
         default_password: str = "",
         managed_domain: str = "",
         on_account_rotate: Optional[Callable[[str], None]] = None,
+        cookie_login_fn: Optional[Callable[[str, str], Tuple[bool, str]]] = None,
     ):
         self.state_store = state_store
         self.account_store = account_store
@@ -244,6 +245,8 @@ class AccountSwitcher:
         self.default_password = (default_password or "").strip()
         self.managed_domain = (managed_domain or "").strip().lstrip("@").lower()
         self.on_account_rotate = on_account_rotate
+        self.cookie_login_fn = cookie_login_fn
+        self._cookie_login_failed = set()
         self._skipped_owners = set()
         self._delivered_otps = set()
         self._rate_limit_until = 0.0
@@ -656,6 +659,23 @@ class AccountSwitcher:
         cur_after_norm = normalize_email(cur_after)
         if switched and (cur_after_norm or normalize_email(self.ui.probe_current_account())) == norm_target:
             return True, False, norm_target
+
+        # Preferred: log in with a real browser (Camoufox, auto Gmail OTP), then hand its cookies to MyASUS's
+        # WebView2 so MyASUS signs in without typing the email/password form. Falls back to the form below.
+        if self.cookie_login_fn is not None and password and norm_target not in self._cookie_login_failed:
+            self.logger.log("[COOKIE-LOGIN] Dang nhap '%s' bang Camoufox roi nap cookie vao MyASUS..." % norm_target)
+            try:
+                ok_ck, det_ck = self.cookie_login_fn(norm_target, password)
+            except Exception as exc:
+                ok_ck, det_ck = False, "EXC:%s" % exc
+            if ok_ck:
+                self.logger.log("[COOKIE-LOGIN] MyASUS da dang nhap '%s' bang cookie." % norm_target)
+                return True, False, norm_target
+            self.logger.log(
+                "[COOKIE-LOGIN] That bai (%s) -> dung form email/mat khau nhu cu." % (det_ck or "unknown")
+            )
+            if "ACCOUNT_UNVERIFIED" not in str(det_ck or ""):
+                self._cookie_login_failed.add(norm_target)
 
         active = cur_after_norm or normalize_email(cur)
         if active and active != norm_target:

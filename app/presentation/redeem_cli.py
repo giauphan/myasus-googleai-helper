@@ -12,6 +12,7 @@ from app.application.redeem_usecases import RedeemBatchService
 from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus, MIN_CLAIM_OFFER_RETRIES
 from app.domain.policies import resolve_model_sub
 from app.infrastructure.browser_history import BrowserHistoryOfferFinder
+from app.infrastructure.camoufox_signup import CamoufoxAsusAccountDriver, TW_ASUS_PRODUCT_REG_URL
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.memory_patcher import DeviceInjectSubprocessPatcher
 from app.infrastructure.myasus_uia import PS_TEMPLATE, PowerShellMyAsusUiDriver
@@ -87,6 +88,8 @@ def build_redeem_service(
     logger: FileLogger,
     proxy_controller: ProxySessionController = None,
     coordinator: RedisCoordinator = None,
+    cookie_login: bool = True,
+    cookie_login_url: str = TW_ASUS_PRODUCT_REG_URL,
 ):
     state_store = JsonDeviceStateStore(state_file)
     account_store = JsonAccountStore(accounts_file, default_max_devices=max(1, max_per_account))
@@ -114,6 +117,29 @@ def build_redeem_service(
         except Exception:
             login_otp_client = None
 
+    cookie_login_fn = None
+    if cookie_login and login_otp_client is not None:
+        def cookie_login_fn(email_addr: str, password: str):
+            relay_url = ""
+            if proxy_controller is not None and getattr(proxy_controller, "active", False):
+                relay_url = proxy_controller._relay.local_url
+            browser = CamoufoxAsusAccountDriver(headless=False, proxy_server=relay_url, logger=logger)
+            try:
+                ok_b, det_b = browser.login_account(
+                    email_addr,
+                    password,
+                    login_url=cookie_login_url,
+                    otp_client=login_otp_client,
+                    otp_timeout_sec=otp_cfg.otp_timeout_sec,
+                    otp_poll_interval=otp_cfg.otp_poll_interval_sec,
+                )
+                if not ok_b:
+                    return False, det_b
+                cookies = browser.export_cookies()
+            finally:
+                browser.close()
+            return ui.login_via_cookies(email_addr, password, cookies)
+
     switcher = AccountSwitcher(
         state_store=state_store,
         account_store=account_store,
@@ -132,6 +158,7 @@ def build_redeem_service(
             if proxy_controller is not None
             else None
         ),
+        cookie_login_fn=cookie_login_fn,
     )
     service = RedeemBatchService(
         state_store=state_store,
@@ -179,6 +206,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--gmail-config", default=default_gmail, help="Gmail IMAP OTP 配置文件（accounts_config.json）")
     ap.add_argument("--max-per-account", type=int, default=DEFAULT_MAX_DEVICES, help="每个 ASUS 账号最多绑定设备数（默认 2，0=不限制）")
     ap.add_argument("--no-account-switch", action="store_true", help="禁用自动检测账号上限/提示切换旧账号")
+    ap.add_argument("--no-cookie-login", action="store_true", help="Khong dung cookie-login (Camoufox -> cookie -> MyASUS); luon dien form email/mat khau trong MyASUS")
     ap.add_argument("--status", action="store_true", help="查看当前缓存状态（已注册 / 等 24h / 已领链接）并退出")
     ap.add_argument("--only-wait24", action="store_true", help="只跑处于 24h 等待队列中且已到时间的设备")
     ap.add_argument("--only-retry", action="store_true", help="只跑上次出现临时服务器错误的设备（retry_later）")
@@ -343,6 +371,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         max_per_account=a.max_per_account,
         logger=logger,
         proxy_controller=proxy_ctrl,
+        cookie_login=(not a.no_cookie_login),
         coordinator=redis_coord,
     )
     eligible_subs = load_eligible_subs(

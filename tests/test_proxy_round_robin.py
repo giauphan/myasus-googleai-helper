@@ -293,3 +293,101 @@ def test_login_via_cookies_failure_modes(monkeypatch):
     d, _ = _bare_driver(logged_after_import=False)
     ok, det = d.login_via_cookies("a@domain.example", "pw", [{"name": "a"}], wait_sec=5)
     assert not ok and det.startswith("COOKIE_LOGIN_NOT_CONFIRMED")
+
+
+def test_relay_delivers_full_large_response_to_slow_reader():
+    total = 4_000_000
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(2)
+    up = srv.getsockname()[1]
+
+    def serve():
+        c, _ = srv.accept()
+        c.recv(4096)
+        c.sendall(b"HTTP/1.1 200 OK\r\n\r\n")
+        c.sendall(b"x" * total)
+        time.sleep(0.3)
+        c.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    relay = LocalAuthProxyRelay(initial_lease=_lease("a", port=up))
+    rport = relay.start()
+    try:
+        c = socket.create_connection(("127.0.0.1", rport), timeout=10)
+        c.sendall(b"CONNECT account.asus.com:443 HTTP/1.1\r\nHost: account.asus.com:443\r\n\r\n")
+        hdr = b""
+        while b"\r\n\r\n" not in hdr:
+            hdr += c.recv(1)
+        time.sleep(0.8)  # slow browser: let the relay's socket buffers fill up
+        got = 0
+        c.settimeout(5)
+        while True:
+            d = c.recv(65536)
+            if not d:
+                break
+            got += len(d)
+        assert got == total, (got, total)
+    finally:
+        relay.stop()
+        srv.close()
+
+
+def _switcher_for_cookie_tests(cookie_fn):
+    from app.application.account_usecases import AccountSwitcher
+
+    sw = AccountSwitcher.__new__(AccountSwitcher)
+    calls = []
+
+    class Ui:
+        def switch_cached_account(self, t):
+            return False, ""
+
+        def probe_current_account(self):
+            return ""
+
+        def logout_current_account(self):
+            calls.append("logout")
+            return True, ""
+
+        def prepare_login_form(self, e, p=""):
+            calls.append("prepare_form")
+            return True, "clicked=True"
+
+    sw.ui = Ui()
+    sw.logger = type("L", (), {"log": lambda self, m: None})()
+    sw.cookie_login_fn = cookie_fn
+    sw._cookie_login_failed = set()
+    return sw, calls
+
+
+def test_switcher_prefers_cookie_login_and_skips_email_form():
+    sw, calls = _switcher_for_cookie_tests(lambda e, p: (True, "cookie_login_ok"))
+    switched, prepped, acc = sw._try_switch_or_prepare_login("A@Domain.Example", "pw", "")
+    assert (switched, prepped, acc) == (True, False, "a@domain.example")
+    assert calls == []
+
+
+def test_switcher_falls_back_to_email_form_and_remembers_failure():
+    seen = []
+
+    def fn(e, p):
+        seen.append(e)
+        return False, "COOKIE_LOGIN_NOT_CONFIRMED"
+
+    sw, calls = _switcher_for_cookie_tests(fn)
+    sw._try_switch_or_prepare_login("a@domain.example", "pw", "")
+    assert "prepare_form" in calls
+    calls.clear()
+    sw._try_switch_or_prepare_login("a@domain.example", "pw", "")
+    assert seen == ["a@domain.example"]  # not retried for the same account after a failure
+    assert "prepare_form" in calls
+
+
+def test_switcher_without_password_or_fn_uses_form_only():
+    sw, calls = _switcher_for_cookie_tests(None)
+    sw._try_switch_or_prepare_login("a@domain.example", "pw", "")
+    assert calls == ["prepare_form"]
+    sw2, calls2 = _switcher_for_cookie_tests(lambda e, p: (True, "x"))
+    sw2._try_switch_or_prepare_login("a@domain.example", "", "")
+    assert calls2 == ["prepare_form"]

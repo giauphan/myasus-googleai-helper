@@ -738,33 +738,74 @@ class LocalAuthProxyRelay:
             with self._tunnels_lock:
                 self._active_tunnels.discard(pair)
 
+    _MAX_PIPE_BUF = 262144
+    _PIPE_IDLE_TIMEOUT_SEC = 180.0
+
     def _pipe_loop(self, a: socket.socket, b: socket.socket) -> None:
+        """Buffered bidirectional pump. Never drops data when a peer is slow (non-blocking send -> keep in buffer)."""
         a.setblocking(False)
         b.setblocking(False)
-        sockets = [a, b]
+        bufs = {a: bytearray(), b: bytearray()}  # bytes waiting to be written INTO the keyed socket
+        eof = {a: False, b: False}
+        last_activity = time.monotonic()
+        retry_errors = (BlockingIOError, ssl.SSLWantReadError, ssl.SSLWantWriteError)
+
+        def peer(sock):
+            return b if sock is a else a
+
         try:
             while not self._stop_ev.is_set():
-                r, _, _ = select.select(sockets, [], [], 2.0)
-                if not r:
-                    continue
-                for s in r:
-                    try:
-                        data = s.recv(16384)
-                    except OSError:
-                        return
-                    if not data:
-                        return
-                    dst = b if s is a else a
-                    try:
-                        dst.sendall(data)
-                    except OSError:
-                        return
-                    if s is a:
-                        self._record_tx_rx(len(data), 0)
-                    else:
-                        self._record_tx_rx(0, len(data))
+                if time.monotonic() - last_activity > self._PIPE_IDLE_TIMEOUT_SEC:
+                    return
+                # A side closed and everything it sent has been delivered -> tunnel is finished.
+                if (eof[a] and not bufs[b]) or (eof[b] and not bufs[a]):
+                    return
+                rl = [s for s in (a, b) if not eof[s] and len(bufs[peer(s)]) < self._MAX_PIPE_BUF]
+                wl = [s for s in (a, b) if bufs[s]]
+                if not rl and not wl:
+                    return
+                tls_ready = [s for s in rl if hasattr(s, "pending") and s.pending() > 0]
+                r_ready, w_ready, _ = select.select(rl, wl, [], 0.0 if tls_ready else 1.5)
+                for s in tls_ready:
+                    if s not in r_ready:
+                        r_ready.append(s)
+
+                for s in w_ready:
+                    buf = bufs[s]
+                    while buf:
+                        try:
+                            n = s.send(memoryview(buf)[:65536])
+                        except retry_errors:
+                            break
+                        except OSError:
+                            return
+                        if n <= 0:
+                            break
+                        del buf[:n]
+                        last_activity = time.monotonic()
+                        if s is b:
+                            self._record_tx_rx(n, 0)
+                        else:
+                            self._record_tx_rx(0, n)
+
+                for s in r_ready:
+                    dst_buf = bufs[peer(s)]
+                    while len(dst_buf) < self._MAX_PIPE_BUF:
+                        try:
+                            chunk = s.recv(65536)
+                        except retry_errors:
+                            break
+                        except OSError:
+                            return
+                        if not chunk:
+                            eof[s] = True
+                            break
+                        dst_buf.extend(chunk)
+                        last_activity = time.monotonic()
+                        if not (hasattr(s, "pending") and s.pending() > 0):
+                            break
         except Exception:
-            pass
+            return
 
     def _is_bypassed(self, host: str) -> bool:
         hl = (host or "").strip().lower()
