@@ -513,6 +513,42 @@ def test_ensure_responsive_restarts_myasus_when_not_responding():
     assert restarted == []
 
 
+def test_probe_sso_state_uses_fast_cdp_without_spawning_powershell_while_login_visible():
+    import time as _t
+    from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
+
+    ps_calls = []
+    d = PowerShellMyAsusUiDriver.__new__(PowerShellMyAsusUiDriver)
+    d._last_uia_probe_ts = _t.monotonic()
+    d.cdp = type("C", (), {"get_sso_view_state": lambda self: "login"})()
+    d._run_helper_cmd = lambda args, **_kw: (ps_calls.append(args), (0, "", "sso:login"))[-1]
+
+    acct, st = d.probe_sso_state()
+    assert (acct, st) == ("", "login")
+    assert ps_calls == []
+
+    # When SSO view closes (cdp returns ""), UIA runs once to confirm logged-in account
+    d.cdp = type("C", (), {"get_sso_view_state": lambda self: ""})()
+    d._run_helper_cmd = lambda args, **_kw: (ps_calls.append(args), (0, "ok@domain.example", "sso:none"))[-1]
+    acct2, st2 = d.probe_sso_state()
+    assert (acct2, st2) == ("ok@domain.example", "none")
+    assert ps_calls == [["-probeAccountOnly"]]
+
+
+def test_relay_selective_routing_proxies_asus_and_recaptcha_only():
+    from app.infrastructure.proxy_guard import DEFAULT_PROXIED_HOST_SUFFIXES, LocalAuthProxyRelay
+
+    relay = LocalAuthProxyRelay(proxy_only_suffixes=DEFAULT_PROXIED_HOST_SUFFIXES)
+    assert relay._is_bypassed("account.asus.com") is False
+    assert relay._is_bypassed("asc-appservice-03.asus.com") is False
+    assert relay._is_bypassed("www.google.com") is False
+    assert relay._is_bypassed("www.gstatic.com") is False
+    assert relay._is_bypassed("api.ipify.org") is False
+    assert relay._is_bypassed("settings-win.data.microsoft.com") is True
+    assert relay._is_bypassed("edge.microsoft.com") is True
+
+
+
 
 
 

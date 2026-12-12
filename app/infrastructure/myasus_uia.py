@@ -22,6 +22,7 @@ class PowerShellMyAsusUiDriver:
         self.logger = logger
         self.browser_history = browser_history
         self.cdp = WebView2CdpClient(port=cdp_port) if cdp_port else WebView2CdpClient()
+        self._last_uia_probe_ts = 0.0
 
     def _log(self, msg: str) -> None:
         if self.logger:
@@ -216,9 +217,21 @@ class PowerShellMyAsusUiDriver:
         rc, acct, _ = self._run_helper_cmd([flag_name])
         return rc, acct
 
-    def probe_sso_state(self):
-        # Always check the real MyASUS User Center account first so a stale/cached
-        # account.asus.com WebView2 target can never mask an already-logged-in session.
+    def probe_sso_state(self, *, force_uia: bool = False):
+        """Check login/SSO state using fast CDP first so tight polling never spams PowerShell UIA on MyASUS."""
+        cdp_state = ""
+        try:
+            cdp_state = self.cdp.get_sso_view_state()
+        except Exception:
+            cdp_state = ""
+        if not force_uia:
+            if cdp_state in ("rate_limit", "otp_expired"):
+                return "", cdp_state
+            last_uia = float(getattr(self, "_last_uia_probe_ts", 0.0) or 0.0)
+            if cdp_state in ("login", "signup", "otp") and (time.monotonic() - last_uia) < 12.0:
+                return "", ("otp" if cdp_state == "otp" else "login")
+
+        self._last_uia_probe_ts = time.monotonic()
         _, acct, detail = self._run_helper_cmd(["-probeAccountOnly"])
         if acct:
             return acct, "none"
@@ -226,7 +239,6 @@ class PowerShellMyAsusUiDriver:
             return "", "rate_limit"
         if detail == "sso:otp_expired":
             return "", "otp_expired"
-        cdp_state = self.cdp.get_sso_view_state()
         if cdp_state == "rate_limit":
             return "", "rate_limit"
         if cdp_state == "otp_expired":
@@ -239,7 +251,7 @@ class PowerShellMyAsusUiDriver:
         return "", sso_state
 
     def probe_current_account(self) -> str:
-        acct, _ = self.probe_sso_state()
+        acct, _ = self.probe_sso_state(force_uia=True)
         return acct
 
     def clear_sso_data(self) -> bool:

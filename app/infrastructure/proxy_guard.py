@@ -612,10 +612,31 @@ def _parse_host_port(authority: str, default_port: int) -> Tuple[str, int]:
     return s, default_port
 
 
+DEFAULT_PROXIED_HOST_SUFFIXES = (
+    "asus.com",
+    "asus.com.cn",
+    "google.com",
+    "gstatic.com",
+    "googleapis.com",
+    "recaptcha.net",
+    "ipify.org",
+    "ipinfo.io",
+    "icanhazip.com",
+    "ifconfig.me",
+    "amazonaws.com",
+    "httpbin.org",
+)
+
+
 class LocalAuthProxyRelay:
     """Local 127.0.0.1 HTTP/CONNECT proxy relay that injects upstream auth or dials SOCKS5."""
 
-    def __init__(self, initial_lease: Optional[ProxyLease] = None, bypass_hosts: Optional[List[str]] = None):
+    def __init__(
+        self,
+        initial_lease: Optional[ProxyLease] = None,
+        bypass_hosts: Optional[List[str]] = None,
+        proxy_only_suffixes: Optional[Tuple[str, ...]] = None,
+    ):
         self._lock = threading.Lock()
         self._lease: Optional[ProxyLease] = initial_lease
         self._bypass_hosts = set(_LOOPBACK_HOSTS)
@@ -623,6 +644,9 @@ class LocalAuthProxyRelay:
             for h in bypass_hosts:
                 if h:
                     self._bypass_hosts.add(h.strip().lower())
+        self._proxy_only_suffixes = tuple(
+            s.strip().lower().lstrip(".") for s in (proxy_only_suffixes or ()) if s and s.strip()
+        )
         self._srv: Optional[socket.socket] = None
         self._port: int = 0
         self._stop_ev = threading.Event()
@@ -814,7 +838,11 @@ class LocalAuthProxyRelay:
 
     def _is_bypassed(self, host: str) -> bool:
         hl = (host or "").strip().lower()
-        return hl in self._bypass_hosts or hl.endswith(".local")
+        if hl in self._bypass_hosts or hl.endswith(".local"):
+            return True
+        if self._proxy_only_suffixes:
+            return not any(hl == suf or hl.endswith("." + suf) for suf in self._proxy_only_suffixes)
+        return False
 
     def _handle_client(self, client: socket.socket) -> None:
         upstream: Optional[socket.socket] = None
@@ -1265,7 +1293,12 @@ class ProxySessionController:
 
         gw_host = urllib.parse.urlparse(self.proxy_guard_url).hostname or ""
         self._bypass_hosts = [h for h in (gw_host,) if h]
-        self._relay = LocalAuthProxyRelay(bypass_hosts=self._bypass_hosts)
+        proxy_all = os.environ.get("MYASUS_PROXY_ALL_TRAFFIC", "").strip() == "1"
+        relay_scope = None if (proxy_all or not self.apply_system_proxy) else DEFAULT_PROXIED_HOST_SUFFIXES
+        self._relay = LocalAuthProxyRelay(
+            bypass_hosts=self._bypass_hosts,
+            proxy_only_suffixes=relay_scope,
+        )
         self._win_proxy = WindowsSystemProxyManager()
         self._started = False
         self._current_lease: Optional[ProxyLease] = None
