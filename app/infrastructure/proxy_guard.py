@@ -1267,6 +1267,14 @@ class ProxySessionController:
     def current_lease(self) -> Optional[ProxyLease]:
         return self._current_lease
 
+    @property
+    def local_proxy_url(self) -> str:
+        return self._relay.local_url if self.active else ""
+
+    @property
+    def current_country(self) -> str:
+        return (self._current_lease.country if self._current_lease is not None else "") or ""
+
     def _log(self, msg: str) -> None:
         if self.logger:
             self.logger.log(msg)

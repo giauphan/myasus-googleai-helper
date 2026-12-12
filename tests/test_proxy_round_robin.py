@@ -411,3 +411,227 @@ def test_camoufox_context_matches_proxy_country():
     assert kw["locale"] == "en-US" and kw["timezone_id"] == "America/New_York"
     direct = CamoufoxAsusAccountDriver(geo_country="us")
     assert direct._ctx_kwargs() == {}  # no proxy -> keep the real machine locale/timezone
+
+
+class _FakeRedisClient:
+    def __init__(self, state=None, devices=None):
+        self.hashes = {"myasus:state": dict(state or {}), "myasus:devices": dict(devices or {})}
+        self.calls = []
+
+    def hgetall_dict(self, key):
+        self.calls.append(("HGETALL", key))
+        return dict(self.hashes[key])
+
+    def hmget_dict(self, key, fields):
+        self.calls.append(("HMGET", key, tuple(fields)))
+        return {f: self.hashes[key][f] for f in fields if f in self.hashes[key]}
+
+    def hmset_fields(self, key, mapping):
+        self.calls.append(("HSET", key, tuple(sorted(mapping))))
+        self.hashes[key].update(mapping)
+        return len(mapping)
+
+
+def _coord(client):
+    from app.infrastructure.redis_sync import RedisCoordinator
+
+    c = RedisCoordinator.__new__(RedisCoordinator)
+    c.prefix = "myasus"
+    c._client = client
+    c._active = True
+    c._claimed_sns = set()
+    c._worker_id = "t"
+    c.lock_ttl_sec = 30
+    c.logger = type("L", (), {"log": lambda self, m: None})()
+    return c
+
+
+def test_sync_state_scoped_reads_only_requested_serials():
+    import json as _json
+
+    remote = {
+        "SN1": _json.dumps({"status": "redeemed", "link": "https://one.google.com/offer/X"}),
+        "OTHER1": _json.dumps({"status": "wait_24h"}),
+        "OTHER2": _json.dumps({"status": "registered"}),
+    }
+    client = _FakeRedisClient(state=remote)
+    coord = _coord(client)
+    local = {"SN1": {"status": "new"}, "SN2": {"status": "registered", "updated_ts": 5}, "LOCALONLY": {"status": "new"}}
+    merged = coord.sync_state(local, only_sns=["sn1", "SN2"])
+    assert all(c[0] != "HGETALL" for c in client.calls), client.calls
+    assert merged["SN1"]["status"] == "redeemed"          # remote redeemed wins
+    assert merged["SN2"]["status"] == "registered"
+    assert merged["LOCALONLY"] == {"status": "new"}        # untouched, not pushed
+    assert "OTHER1" not in merged and "OTHER2" not in merged
+    pushed = [c for c in client.calls if c[0] == "HSET"][0][2]
+    assert pushed == ("SN2",)                              # only the changed in-scope record is written
+
+
+def test_sync_state_without_scope_keeps_full_download():
+    client = _FakeRedisClient(state={"A": '{"status":"new"}'})
+    coord = _coord(client)
+    coord.sync_state({}, only_sns=None)
+    assert ("HGETALL", "myasus:state") in client.calls
+
+
+def test_push_devices_checks_only_local_serials():
+    from app.domain.models import DeviceEntry
+
+    client = _FakeRedisClient(devices={"X1": "{}", "X2": "{}", "X3": "{}"})
+    coord = _coord(client)
+    n = coord.push_devices([DeviceEntry(sn="a1", model="m", cn="c1")])
+    assert n == 1
+    assert all(c[0] != "HGETALL" for c in client.calls)
+    assert any(c[0] == "HMGET" and c[2] == ("A1",) for c in client.calls)
+
+
+def test_redeem_batch_does_not_pull_redis_devices_by_default():
+    from app.application.redeem_usecases import RedeemBatchService
+    from app.domain.models import BatchOptions, DeviceEntry
+
+    pulled = []
+
+    class Coord:
+        active = True
+
+        def pull_devices(self):
+            pulled.append(1)
+            return [DeviceEntry(sn="REMOTE1", model="M", cn="CCCC")]
+
+        def push_devices(self, d):
+            return 0
+
+        def sync_state(self, items, only_sns=None):
+            self.scope = list(only_sns or [])
+            return dict(items)
+
+        def try_claim_device(self, sn):
+            return True
+
+        def release_device(self, sn):
+            pass
+
+    svc = RedeemBatchService.__new__(RedeemBatchService)
+    svc.coordinator = Coord()
+    logs = []
+    svc.logger = type("L", (), {"log": lambda self, m: logs.append(m)})()
+    svc.state_store = type("S", (), {"items": {}, "save": lambda self: None, "get": lambda self, sn: {}})()
+    svc.account_store = type("A", (), {"sync_from_state_items": lambda self, i: None})()
+    svc.saved_link_reader = None
+    svc.sleep_fn = lambda s: None
+    svc.ui = None
+    local = [DeviceEntry(sn="LOCAL1", model="M", cn="AAAA")]
+    try:
+        svc.run_batch(
+            devices=[], all_devices=local, opts=BatchOptions(dry_run=True), input_path="i", output_path="o",
+            report_path="r", eligible_subs={}, watch_redis=False,
+        )
+    except Exception:
+        pass  # the rest of the batch needs a full service; only the Redis pulling decision matters here
+    assert pulled == []
+    assert svc.coordinator.scope == ["LOCAL1"]
+
+
+def test_redeem_cli_entry_defaults_to_redis_only():
+    import importlib.util
+    import os
+
+    spec = importlib.util.spec_from_file_location("redeem_cli_entry", os.path.join(os.getcwd(), "redeem_cli.py"))
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    assert m.build_argv(["--proxy-guard", "--device-delay", "3"]) == ["--proxy-guard", "--device-delay", "3", "--redis-only"]
+    assert m.build_argv(["--redis-pull-devices"]) == ["--redis-pull-devices"]  # merge mode keeps devices.txt
+    assert m.build_argv(["--cn", "ABCD", "--sn", "X"]) == ["--cn", "ABCD", "--sn", "X"]
+    assert m.build_argv(["--status"]) == ["--status"]
+    assert m.build_argv(["--check-redis"]) == ["--check-redis"]
+    assert m.build_argv(["--no-redis"]) == ["--no-redis"]
+
+
+def _run_batch_with_models(opts, eligible, devices, coordinator_active=True):
+    from app.application.redeem_usecases import RedeemBatchService
+
+    published = []
+
+    class Coord:
+        active = coordinator_active
+
+        def pull_devices(self):
+            return []
+
+        def push_devices(self, d):
+            return 0
+
+        def sync_state(self, items, only_sns=None):
+            return dict(items)
+
+        def publish_device_outcome(self, sn, rec):
+            published.append((sn, rec.get("status")))
+
+        def try_claim_device(self, sn):
+            return True
+
+        def release_device(self, sn):
+            pass
+
+    class Store:
+        def __init__(self):
+            self.items = {}
+            self.path = "x"
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def save(self):
+            pass
+
+        def record_outcome(self, sn, model, cn, sub, events, link="", wait_hours=24, message="", account=""):
+            self.items[sn] = {"status": "no_offer" if "NO_OFFER" in events else "x", "message": message, "model": model}
+            return self.items[sn]
+
+    svc = RedeemBatchService.__new__(RedeemBatchService)
+    svc.coordinator = Coord()
+    svc.logger = type("L", (), {"log": lambda self, m: None})()
+    svc.state_store = Store()
+    svc.account_store = type("A", (), {"sync_from_state_items": lambda self, i: None})()
+    svc.saved_link_reader = None
+    svc.sleep_fn = lambda s: None
+    svc.ui = None
+    svc.refresh_report = lambda *a, **k: 0
+    try:
+        svc.run_batch(devices=devices, all_devices=devices, opts=opts, input_path="i", output_path="o",
+                      report_path="r", eligible_subs=eligible)
+    except Exception:
+        pass
+    return svc.state_store.items, published
+
+
+def test_ineligible_models_are_marked_no_offer_once_and_shared():
+    from app.domain.models import BatchOptions, DeviceEntry
+
+    devs = [DeviceEntry(sn="GOOD1", model="E1504GA", cn="AAAA"), DeviceEntry(sn="BAD1", model="CX1405CTA", cn="BBBB")]
+    items, published = _run_batch_with_models(BatchOptions(), {"E1504GA": "plus"}, devs)
+    assert items["BAD1"]["status"] == "no_offer"
+    assert "GOOD1" not in items
+    assert published == [("BAD1", "no_offer")]
+
+
+def test_ineligible_marking_has_safety_switches():
+    from app.domain.models import BatchOptions, DeviceEntry
+
+    devs = [DeviceEntry(sn="BAD1", model="CX1405CTA", cn="BBBB")]
+    assert _run_batch_with_models(BatchOptions(skip_ineligible=False), {"E1504GA": "plus"}, devs)[0] == {}
+    assert _run_batch_with_models(BatchOptions(force_retry=True), {"E1504GA": "plus"}, devs)[0] == {}
+    assert _run_batch_with_models(BatchOptions(dry_run=True), {"E1504GA": "plus"}, devs)[0] == {}
+    # eligible list failed to load -> never mass-mark everything as no_offer
+    assert _run_batch_with_models(BatchOptions(), {}, devs)[0] == {}
+
+
+def test_claim_refuses_no_offer_serials_from_redis():
+    import json as _json
+
+    client = _FakeRedisClient(state={"SN9": _json.dumps({"status": "no_offer"})})
+    coord = _coord(client)
+    client.set_nx_ex = lambda k, v, ttl: True
+    client.execute = lambda *a: _json.dumps({"status": "no_offer"}) if a[0] == "HGET" else 1
+    client.release_if_owner = lambda k, o: True
+    assert coord.try_claim_device("sn9") is False

@@ -200,6 +200,20 @@ class Resp2RedisClient:
             out[str(arr[i])] = "" if arr[i + 1] is None else str(arr[i + 1])
         return out
 
+    def hmget_dict(self, key: str, fields: List[str]) -> Dict[str, str]:
+        """Read only the given hash fields (HMGET, chunked) instead of dumping the whole hash."""
+        out: Dict[str, str] = {}
+        flds = [f for f in fields if f]
+        for i in range(0, len(flds), 200):
+            chunk = flds[i : i + 200]
+            arr = self.execute("HMGET", key, *chunk)
+            if not isinstance(arr, list):
+                continue
+            for name, val in zip(chunk, arr):
+                if val is not None:
+                    out[name] = str(val)
+        return out
+
     def hset(self, key: str, field: str, value: str) -> int:
         return int(self.execute("HSET", key, field, value) or 0)
 
@@ -299,12 +313,27 @@ class RedisCoordinator:
             self._log("[REDIS] Connection failed (%s): %s -> running local-only" % (self._client.masked_url(), exc))
             return False
 
-    def sync_state(self, local_items: Dict[str, dict]) -> Dict[str, dict]:
-        """Pull remote Redis state, merge with local_items, and push newer local records back."""
+    def count_state_entries(self) -> int:
+        if not self._active:
+            return 0
+        return len(self._client.hgetall_dict(self.state_hash_key))
+
+    def sync_state(self, local_items: Dict[str, dict], only_sns=None) -> Dict[str, dict]:
+        """Merge Redis state with local_items and push newer local records back.
+
+        With only_sns, just those SNs are read from / written to Redis (HMGET) instead of downloading the whole
+        shared state hash; all other local records are returned untouched.
+        """
         if not self._active:
             return dict(local_items)
+        scope = None
+        if only_sns is not None:
+            scope = {str(s).strip().upper() for s in only_sns if str(s).strip()}
         try:
-            raw_remote = self._client.hgetall_dict(self.state_hash_key)
+            if scope is None:
+                raw_remote = self._client.hgetall_dict(self.state_hash_key)
+            else:
+                raw_remote = self._client.hmget_dict(self.state_hash_key, sorted(scope))
         except Exception as exc:
             self._log("[REDIS] State sync read warning: %s" % exc)
             return dict(local_items)
@@ -318,15 +347,16 @@ class RedisCoordinator:
             except Exception:
                 continue
 
-        merged: Dict[str, dict] = {}
+        merged: Dict[str, dict] = dict(local_items) if scope is not None else {}
         to_push: Dict[str, str] = {}
-        all_sns = set(local_items.keys()) | set(remote_items.keys())
+        all_sns = (set(local_items.keys()) | set(remote_items.keys())) if scope is None else scope
         for sn in all_sns:
             l_rec = local_items.get(sn)
             r_rec = remote_items.get(sn)
             m_rec = _merge_device_records(l_rec, r_rec)
-            merged[sn] = m_rec
-            if m_rec != r_rec:
+            if m_rec:
+                merged[sn] = m_rec
+            if m_rec and m_rec != r_rec:
                 to_push[sn] = json.dumps(m_rec, ensure_ascii=False)
 
         if to_push:
@@ -359,7 +389,7 @@ class RedisCoordinator:
                 rec = json.loads(raw)
                 st = rec.get("status") or ""
                 until_ts = float(rec.get("wait_until_ts") or 0)
-                if st == "redeemed" or st == "invalid_cn" or (st == "wait_24h" and until_ts > time.time()):
+                if st == "redeemed" or st == "invalid_cn" or st == "no_offer" or (st == "wait_24h" and until_ts > time.time()):
                     self.release_device(norm_sn)
                     return False
             return True
@@ -396,7 +426,9 @@ class RedisCoordinator:
         if not self._active or not devices:
             return 0
         try:
-            existing = self._client.hgetall_dict(self.devices_hash_key)
+            existing = self._client.hmget_dict(
+                self.devices_hash_key, [(d.sn or "").strip().upper() for d in devices]
+            )
         except Exception as exc:
             self._log("[REDIS] Read devices warning: %s" % exc)
             existing = {}
@@ -416,8 +448,7 @@ class RedisCoordinator:
         if to_push:
             try:
                 self._client.hmset_fields(self.devices_hash_key, to_push)
-                self._log("[REDIS] Pushed/updated %d device(s) to %s (total=%d)" % (
-                    len(to_push), self.devices_hash_key, len(set(existing.keys()) | set(to_push.keys()))))
+                self._log("[REDIS] Pushed/updated %d device(s) to %s" % (len(to_push), self.devices_hash_key))
             except Exception as exc:
                 self._log("[REDIS] Push devices warning: %s" % exc)
                 return 0

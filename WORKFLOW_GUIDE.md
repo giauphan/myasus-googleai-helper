@@ -184,6 +184,8 @@ Set `MYASUS_REDIS_URL` in `config\.env` on every VM:
 - `python .\redeem_worker.py --check-redis`: Verify TLS connection and `myasus:state` entry count.
 - `python .\redeem_worker.py --watch-redis`: Keep polling Redis every 15s for newly pushed devices once the queue empties.
 - Each worker atomically claims SNs via `SET NX EX` locks so two VMs never process the same SN simultaneously.
+- By default `redeem_worker.py` only processes the SNs in its own `devices.txt` and reads/writes just those SNs on Redis (`HMGET`); it does **not** download the whole shared device list or state. Pass `--redis-pull-devices` (or `--watch-redis`) to also pull devices that other VMs pushed to `myasus:devices`; `--no-redis` disables Redis completely.
+- `python .\redeem_cli.py --proxy-guard --device-delay 3 --post-reg-wait 5 --transient-retries 2 --transient-delay 8`: Redis-driven entry point. It takes the device list from `myasus:devices` (ignores `devices.txt`; add `--redis-pull-devices` to merge both instead) and accepts every `redeem_worker.py` option.
 
 ### Offline Multi-VM Sharding (`--shard K/N`)
 If not using Redis, split `devices.txt` across separate VMs/PCs using `--shard K/N`:

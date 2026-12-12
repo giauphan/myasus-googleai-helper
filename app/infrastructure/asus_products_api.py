@@ -225,3 +225,20 @@ class AsusProductsApiClient:
         data = self._get_json(f"{DELETE_MY_REG_PRODUCT_URL}?{qs}")
         ok = data.get("StatusCode") in (0, "0") and str(data.get("Message") or "").upper() == "SUCCESS"
         return ok, data
+
+
+class CdpTicketResolver:
+    """Resolves ASUS aticket from explicit CLI input/file or active WebView2 CDP session."""
+
+    def __init__(self, cdp_client):
+        self._cdp = cdp_client
+
+    def resolve_ticket(self, explicit_ticket: str = "") -> Tuple[str, str]:
+        if explicit_ticket:
+            t = extract_ticket_from_input(explicit_ticket)
+            return (t, "cli") if t else ("", "invalid-cli")
+        if self._cdp is not None:
+            t, src = self._cdp.extract_asus_ticket()
+            if t:
+                return t, src
+        return "", ""

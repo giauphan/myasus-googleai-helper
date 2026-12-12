@@ -7,6 +7,7 @@ from typing import Dict, List, Optional
 DEFAULT_WAIT_HOURS = 24.0
 DEFAULT_MAX_DEVICES = 2
 MIN_CLAIM_OFFER_RETRIES = 2
+PLACEHOLDER_ACCOUNT_PASSWORD = "ChangeMe_StrongPass!2026"
 
 
 class DeviceStatus:
@@ -124,3 +125,5 @@ class BatchOptions:
     force_retry: bool = False
     max_per_account: int = DEFAULT_MAX_DEVICES
     no_account_switch: bool = False
+    redis_pull_devices: bool = False
+    skip_ineligible: bool = True

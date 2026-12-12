@@ -236,6 +236,23 @@ class WebView2CdpClient:
     def is_available(self) -> bool:
         return bool(self.list_targets(timeout=0.8))
 
+    def probe_doctor_status(self) -> Tuple[str, str]:
+        """Return (level, summary) for WebView2 registry policy and CDP targets."""
+        reg_val = ""
+        try:
+            import winreg
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments",
+            ) as k:
+                reg_val, _ = winreg.QueryValueEx(k, "*")
+        except Exception:
+            pass
+        targets = self.list_targets(timeout=1.0)
+        sso = self.find_asus_sso_targets()
+        status = "OK" if sso else ("WARN" if (targets or reg_val) else "INFO")
+        return status, f"port={self.port} targets={len(targets)} sso_pages={len(sso)} reg_policy={bool(reg_val)}"
+
     def find_asus_sso_targets(self) -> List[dict]:
         targets = self.list_targets(timeout=1.0)
         primary = []
@@ -342,7 +359,7 @@ class WebView2CdpClient:
         return closed
 
     def recover_error_page(self) -> bool:
-        """Detect Chromium error pages (ERR_CONNECTION_CLOSED / chrome-error://) in WebView2 and reload."""
+        """Recover chrome-error:// pages via safe history navigation without calling location.reload()."""
         targets = self.list_targets(timeout=1.0)
         recovered = False
         for t in targets:
@@ -351,26 +368,18 @@ class WebView2CdpClient:
             if not ws or ttype in ("service_worker", "shared_worker", "worker"):
                 continue
             url = (t.get("url") or "").lower()
+            if not url.startswith("chrome-error://"):
+                continue
             try:
-                is_err = url.startswith("chrome-error://") or bool(
+                # Never call location.reload() inside MyASUS WebView2; it deadlocks the host UI thread.
+                did_back = bool(
                     self._eval_js(
                         ws,
-                        """(() => {
-                          if (document.visibilityState === 'hidden' || window.innerWidth < 120 || window.innerHeight < 120) return false;
-                          const href = (location.href || '').toLowerCase();
-                          if (href.startsWith('chrome-error://')) return true;
-                          const txt = document.body ? (document.body.innerText || '') : '';
-                          return /ERR_CONNECTION_CLOSED|ERR_CONNECTION_RESET|ERR_PROXY_CONNECTION_FAILED|ERR_TUNNEL_CONNECTION_FAILED|ERR_TIMED_OUT|502 Bad Gateway|can't reach this page|closed the connection/i.test(txt);
-                        })()""",
+                        "(() => { try { if (location.href.startsWith('chrome-error://') && history.length > 1) { history.back(); return true; } } catch (_) {} return false; })()",
                         timeout=2.5,
                     )
                 )
-                if is_err:
-                    self._eval_js(
-                        ws,
-                        "(() => { try { if (location.href.startsWith('chrome-error://') && history.length > 1) { history.back(); } else { location.reload(); } } catch (_) { location.reload(); } return true; })()",
-                        timeout=3.0,
-                    )
+                if did_back:
                     recovered = True
             except Exception:
                 continue
@@ -556,47 +565,114 @@ class WebView2CdpClient:
         """Fast check whether an ASUS Login/SignUp/OTP WebView2 page is actively visible."""
         return bool(self.get_sso_view_state())
 
+    def _ranked_cookie_targets(self) -> List[dict]:
+        """Return safe WebView2 page targets prioritized for *.asus.com cookie storage."""
+        ranked = []
+        for idx, t in enumerate(self.list_targets(timeout=1.0)):
+            ws = str(t.get("webSocketDebuggerUrl") or "")
+            ttype = (t.get("type") or "").lower()
+            url = (t.get("url") or "").lower()
+            if not ws or ttype in ("service_worker", "shared_worker", "worker"):
+                continue
+            if url.startswith(("devtools://", "edge://", "chrome://", "chrome-extension://", "chrome-error://")):
+                continue
+            if "asc-appservice" in url or "account.asus.com" in url:
+                prio = 0
+            elif "asus.com" in url:
+                prio = 1
+            elif ttype in ("page", "webview", ""):
+                prio = 2
+            else:
+                prio = 3
+            ranked.append((prio, idx, t))
+        ranked.sort(key=lambda item: (item[0], item[1]))
+        return [item[2] for item in ranked]
+
+    @staticmethod
+    def _expand_sso_cookie_domains(params: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Ensure shared ASUS SSO cookies also cover .asus.com so asc-appservice-03.asus.com receives them."""
+        shared_sso_names = {"aticket", "ssoauth", "eid", "mid", "token_product", "isreadcookiepolicy"}
+        out = list(params)
+        seen = {(str(c.get("name") or ""), str(c.get("domain") or "").lower()) for c in out}
+        for c in params:
+            name_l = str(c.get("name") or "").lower()
+            dom_l = str(c.get("domain") or "").lower()
+            if name_l in shared_sso_names and dom_l != ".asus.com" and (c.get("name"), ".asus.com") not in seen:
+                clone = dict(c)
+                clone["domain"] = ".asus.com"
+                clone["path"] = "/"
+                out.append(clone)
+                seen.add((str(c.get("name") or ""), ".asus.com"))
+        return out
+
     def import_cookies(self, cookies: List[Dict[str, Any]]) -> int:
-        """Inject Camoufox/Playwright cookies for *.asus.com into the MyASUS WebView2 profile. Returns cookies sent."""
+        """Inject Camoufox/Playwright cookies for *.asus.com safely via Network.setCookies without crashing WebView2."""
         params = playwright_cookies_to_cdp(cookies)
         if not params:
             return 0
-        for t in self.list_targets(timeout=1.0):
+        payload = self._expand_sso_cookie_domains(params)
+        targets = self._ranked_cookie_targets()
+        for t in targets:
             ws = str(t.get("webSocketDebuggerUrl") or "")
-            ttype = (t.get("type") or "").lower()
-            if not ws or ttype in ("service_worker", "shared_worker", "worker"):
+            if not ws:
                 continue
-            for method in ("Storage.setCookies", "Network.setCookies"):
+            try:
+                _cdp_rpc(ws, "Network.setCookies", {"cookies": payload}, timeout=4.0)
+                return len(payload)
+            except Exception:
+                pass
+            set_ok = 0
+            for item in payload:
+                c_param = dict(item)
+                dom_host = str(c_param.get("domain") or "").lstrip(".")
+                path_part = str(c_param.get("path") or "/")
+                if dom_host and "url" not in c_param:
+                    c_param["url"] = f"https://{dom_host}{path_part if path_part.startswith('/') else '/'}"
                 try:
-                    _cdp_rpc(ws, method, {"cookies": params}, timeout=5.0)
-                    return len(params)
+                    res = _cdp_rpc(ws, "Network.setCookie", c_param, timeout=2.5)
+                    if isinstance(res, dict) and res.get("success", True):
+                        set_ok += 1
+                except Exception:
+                    continue
+            if set_ok > 0:
+                return set_ok
+            url_l = (t.get("url") or "").lower()
+            if "asus.com" in url_l:
+                try:
+                    _cdp_rpc(ws, "Storage.setCookies", {"cookies": payload}, timeout=4.0)
+                    return len(payload)
                 except Exception:
                     continue
         return 0
 
     def clear_asus_sso_data(self) -> int:
-        """Clear cookies/storage/cache ONLY for https://account.asus.com inside MyASUS WebView2."""
-        targets = self.find_asus_sso_targets() or self.list_targets(timeout=0.8)
+        """Clear cookies/storage/cache ONLY for ASUS SSO origins inside MyASUS WebView2."""
+        targets = self.find_asus_sso_targets() or self._ranked_cookie_targets()
         cleared = 0
+        origins = ("https://account.asus.com", "https://asc-appservice-03.asus.com")
         for t in targets:
             ws = str(t.get("webSocketDebuggerUrl") or "")
             ttype = (t.get("type") or "").lower()
             if not ws or ttype in ("service_worker", "shared_worker", "worker"):
                 continue
-            try:
-                _cdp_rpc(
-                    ws,
-                    "Storage.clearDataForOrigin",
-                    {
-                        "origin": "https://account.asus.com",
-                        "storageTypes": "cookies,local_storage,session_storage,cache_storage",
-                    },
-                    timeout=3.0,
-                )
+            any_origin_ok = False
+            for origin in origins:
+                try:
+                    _cdp_rpc(
+                        ws,
+                        "Storage.clearDataForOrigin",
+                        {
+                            "origin": origin,
+                            "storageTypes": "cookies,local_storage,session_storage,cache_storage",
+                        },
+                        timeout=2.5,
+                    )
+                    any_origin_ok = True
+                except Exception:
+                    continue
+            if any_origin_ok:
                 cleared += 1
                 break
-            except Exception:
-                continue
         return cleared
 
     def prepare_login_form(self, email_addr: str, password: str = "") -> Optional[Tuple[bool, str]]:

@@ -5,7 +5,12 @@ import re
 import secrets
 import time
 
-from app.domain.models import DEFAULT_MAX_DEVICES, DEFAULT_WAIT_HOURS, DeviceStatus
+from app.domain.models import (
+    DEFAULT_MAX_DEVICES,
+    DEFAULT_WAIT_HOURS,
+    PLACEHOLDER_ACCOUNT_PASSWORD,
+    DeviceStatus,
+)
 
 
 def normalize_email(addr: str) -> str:
@@ -371,3 +376,22 @@ def can_account_accept_device(
     if limit <= 0:
         return True
     return count_account_devices(accounts_map, norm, state_items=state_items) < limit
+
+
+def is_placeholder_password(password: str) -> bool:
+    """Return True if password is empty or still set to the sample placeholder."""
+    val = (password or "").strip()
+    return (not val) or (val == PLACEHOLDER_ACCOUNT_PASSWORD)
+
+
+def extract_email_from_login_info(info: dict) -> str:
+    """Extract normalized account email from an ASUS LoginInfo response payload."""
+    res_obj = info.get("Result") if isinstance(info, dict) else None
+    if isinstance(res_obj, dict):
+        login_info = res_obj.get("LoginInfo") or res_obj
+        if isinstance(login_info, dict):
+            for key in ("Email", "ASUSID", "Account"):
+                val = normalize_email(str(login_info.get(key) or ""))
+                if "@" in val:
+                    return val
+    return ""

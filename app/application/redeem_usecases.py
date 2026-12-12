@@ -3,7 +3,7 @@
 
 from typing import Callable, Dict, List, Optional, Tuple
 
-from app.application.account_usecases import AccountSwitcher
+from app.application.account_switch_usecase import AccountSwitcher
 from app.application.ports import (
     AccountStorePort,
     CoordinationPort,
@@ -120,7 +120,7 @@ class RedeemBatchService:
             link = self.saved_link_reader(sn)
 
         ev_set = set(res.events)
-        if self.proxy_controller is not None and getattr(self.proxy_controller, "active", False) and not opts.dry_run:
+        if self.proxy_controller is not None and self.proxy_controller.active and not opts.dry_run:
             if res.exit_code == 0 or link or "REDEEMED" in ev_set or "WAIT_24H" in ev_set:
                 self.proxy_controller.report_result(success=True, status_code=200)
             elif "TRANSIENT_ERR" in ev_set or "SERVER_ERR" in ev_set:
@@ -187,6 +187,9 @@ class RedeemBatchService:
         active_acc = ""
 
         def _merge_remote_devices(base_all: List[DeviceEntry], base_filtered: List[DeviceEntry]):
+            # Default: do NOT download the shared device list from Redis (only this machine's devices.txt is processed).
+            if not (opts.redis_pull_devices or watch_redis):
+                return base_all, base_filtered
             if self.coordinator is None or not self.coordinator.active:
                 return base_all, base_filtered
             remote_devs = self.coordinator.pull_devices()
@@ -222,7 +225,9 @@ class RedeemBatchService:
             while True:
                 pass_no += 1
                 if self.coordinator is not None and self.coordinator.active:
-                    merged_items = self.coordinator.sync_state(self.state_store.items)
+                    merged_items = self.coordinator.sync_state(
+                        self.state_store.items, only_sns=[d.sn for d in all_devices]
+                    )
                     if merged_items != self.state_store.items:
                         self.state_store.items.clear()
                         self.state_store.items.update(merged_items)
@@ -235,6 +240,27 @@ class RedeemBatchService:
                 for idx, dev in enumerate(devices, 1):
                     srec_init = self.state_store.get(dev.sn)
                     sub_label = resolve_model_sub(dev.model, eligible_subs, cached_sub=srec_init.get("sub") or "") or "unknown"
+                    if (
+                        opts.skip_ineligible
+                        and eligible_subs
+                        and not opts.force_retry
+                        and not opts.dry_run
+                        and sub_label == "unknown"
+                        and (srec_init.get("status") or "") not in ("redeemed", "no_offer")
+                    ):
+                        # Model is not in ASUS's eligible list: record `no_offer` once (and share it via Redis) so no worker
+                        # ever spends an account login / injection on it. --force-retry or --no-skip-ineligible bypass this.
+                        self.state_store.record_outcome(
+                            sn=dev.sn,
+                            model=dev.model,
+                            cn=dev.cn,
+                            sub="",
+                            events=("NO_OFFER",),
+                            message="model not in eligible list",
+                        )
+                        if self.coordinator is not None and self.coordinator.active:
+                            self.coordinator.publish_device_outcome(dev.sn, self.state_store.get(dev.sn))
+                        srec_init = self.state_store.get(dev.sn)
                     if self.saved_link_reader:
                         saved_link = self.saved_link_reader(dev.sn)
                         if saved_link:
@@ -325,8 +351,8 @@ class RedeemBatchService:
                             ran_live > 0
                             and not opts.dry_run
                             and self.proxy_controller is not None
-                            and getattr(self.proxy_controller, "active", False)
-                            and getattr(self.proxy_controller, "rotate_per_device", False)
+                            and self.proxy_controller.active
+                            and self.proxy_controller.rotate_per_device
                         ):
                             self.proxy_controller.rotate(reason=f"device:{dev.sn}", session_id=dev.sn)
                         ran_live += 1

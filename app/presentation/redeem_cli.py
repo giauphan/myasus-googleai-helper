@@ -7,22 +7,17 @@ import re
 import sys
 import time
 
-from app.application.account_usecases import AccountSwitcher
+from app.application.account_switch_usecase import AccountSwitcher
+from app.application.cookie_login_usecase import make_cookie_login_callback
 from app.application.redeem_usecases import RedeemBatchService
 from app.domain.models import BatchOptions, DEFAULT_MAX_DEVICES, DeviceStatus, MIN_CLAIM_OFFER_RETRIES
 from app.domain.policies import resolve_model_sub
 from app.infrastructure.browser_history import BrowserHistoryOfferFinder
-from app.infrastructure.camoufox_signup import CamoufoxAsusAccountDriver, TW_ASUS_PRODUCT_REG_URL
+from app.infrastructure.camoufox_signup import TW_ASUS_PRODUCT_REG_URL
 from app.infrastructure.gmail_imap import ConsolePrompter, GmailImapOtpProvider, WindowsClipboard
 from app.infrastructure.memory_patcher import DeviceInjectSubprocessPatcher
 from app.infrastructure.myasus_uia import PS_TEMPLATE, PowerShellMyAsusUiDriver
-from app.infrastructure.proxy_guard import (
-    DEFAULT_PROXY_GUARD_URL,
-    ProxySessionController,
-    VALID_STRATEGIES,
-    cleanup_stale_local_wininet_proxy,
-    normalize_proxy_pool,
-)
+from app.infrastructure.proxy_guard import ProxySessionController, cleanup_stale_local_wininet_proxy
 from app.infrastructure.redis_sync import RedisCoordinator
 from app.infrastructure.storage import (
     CsvAndXlsxOfferStore,
@@ -38,6 +33,12 @@ from app.infrastructure.storage import (
     resolve_config_path,
 )
 from app.presentation.account_cli import format_account_summary
+from app.presentation.cli_bootstrap import (
+    add_proxy_cli_arguments,
+    build_camoufox_driver,
+    build_proxy_controller_from_args,
+    build_redis_coordinator_from_args,
+)
 
 
 def format_state_summary(state_items: dict, state_path: str) -> str:
@@ -119,29 +120,19 @@ def build_redeem_service(
 
     cookie_login_fn = None
     if cookie_login and login_otp_client is not None:
-        def cookie_login_fn(email_addr: str, password: str):
-            relay_url = ""
-            geo_country = ""
-            if proxy_controller is not None and getattr(proxy_controller, "active", False):
-                relay_url = proxy_controller._relay.local_url
-                cur_lease = proxy_controller.current_lease
-                geo_country = (cur_lease.country if cur_lease is not None else "") or ""
-            browser = CamoufoxAsusAccountDriver(headless=False, proxy_server=relay_url, geo_country=geo_country, logger=logger)
-            try:
-                ok_b, det_b = browser.login_account(
-                    email_addr,
-                    password,
-                    login_url=cookie_login_url,
-                    otp_client=login_otp_client,
-                    otp_timeout_sec=otp_cfg.otp_timeout_sec,
-                    otp_poll_interval=otp_cfg.otp_poll_interval_sec,
-                )
-                if not ok_b:
-                    return False, det_b
-                cookies = browser.export_cookies()
-            finally:
-                browser.close()
-            return ui.login_via_cookies(email_addr, password, cookies)
+        cookie_login_fn = make_cookie_login_callback(
+            login_url=cookie_login_url,
+            otp_client=login_otp_client,
+            otp_timeout_sec=otp_cfg.otp_timeout_sec,
+            otp_poll_interval_sec=otp_cfg.otp_poll_interval_sec,
+            browser_factory=lambda relay_url, geo_country: build_camoufox_driver(
+                headless=False,
+                proxy_controller=proxy_controller,
+                logger=logger,
+            ),
+            ui=ui,
+            proxy_controller=proxy_controller,
+        )
 
     switcher = AccountSwitcher(
         state_store=state_store,
@@ -231,22 +222,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--no-engine", action="store_true", help="不自动起注入守护")
     ap.add_argument("--ps1-only", action="store_true", help="只生成 ps1 到当前目录")
     # Proxy Guard & fallback proxy options
-    ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard (/proxies/next + /proxies/report)")
-    ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
-    ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard, hoac nhieu ma cach nhau dau phay de round-robin (vd: VN,US,JP,UK)")
-    ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy (mac dinh lay tu accounts_config.json hoac round_robin)")
-    ap.add_argument("--proxy-pool", default="", help="Loc pool Proxy Guard (vd: residential, surfshark, static_ip, hoac all de bo loc)")
-    ap.add_argument("--proxy-round-robin", action="store_true", help="Xoay vong qua tung proxy trong pool (mac dinh bat theo accounts_config.json)")
-    ap.add_argument("--no-proxy-round-robin", action="store_true", help="Tat round-robin, giu 1 proxy cho den khi loi")
-    ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip, mobile)")
-    ap.add_argument("--proxy-session", default="", help="Session ID sticky cho Proxy Guard")
-    ap.add_argument("--proxy-mode", choices=["", "upstream", "module"], default="", help="upstream = dung proxy upstream tu /proxies/next; module = dung :3128 module_proxy")
-    ap.add_argument("--proxy", default="", help="Proxy du phong/truc tiep (http://user:pass@host:port, socks5://..., host:port:user:pass)")
-    ap.add_argument("--proxy-file", default="", help="File danh sach proxy du phong (moi dong 1 proxy, vd: proxies.txt)")
-    ap.add_argument("--rotate-proxy-per-device", action="store_true", help="Xoay proxy moi truoc moi thiet bi (mac dinh xoay theo tai khoan)")
-    ap.add_argument("--no-system-proxy", action="store_true", help="Khong cai WinINET system proxy (chi chay local relay)")
-    ap.add_argument("--no-proxy", action="store_true", help="Tat proxy ngay ca khi proxy.enabled=true trong accounts_config.json")
-    ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP qua local relay roi thoat")
+    add_proxy_cli_arguments(ap, include_rotate_per_device=True)
     # Online Redis (Upstash TLS) coordination options
     ap.add_argument("--redis-url", default="", help="Upstash/Redis URL (hoac dat MYASUS_REDIS_URL / redis.url trong accounts_config.json)")
     ap.add_argument("--redis-prefix", default="", help="Key prefix trong Redis (mac dinh: myasus)")
@@ -255,6 +231,9 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--check-redis", action="store_true", help="Kiem tra ket noi Redis TLS (PING + state hash) roi thoat")
     ap.add_argument("--push-devices", action="store_true", help="Day danh sach devices.txt len Redis de cac may/VM khac tu dong keo ve chay")
     ap.add_argument("--watch-redis", action="store_true", help="Tiep tuc cho Redis 15s/lan de nhan them may moi khi het queue")
+    ap.add_argument("--redis-pull-devices", action="store_true", help="Cho phep keo them thiet bi tu Redis (myasus:devices) vao hang doi; mac dinh chi chay devices.txt cua may nay")
+    ap.add_argument("--redis-only", action="store_true", help="Lay danh sach thiet bi hoan toan tu Redis (myasus:devices), bo qua devices.txt (redeem_cli.py bat san)")
+    ap.add_argument("--no-skip-ineligible", action="store_true", help="Khong tu danh dau no_offer cho model ngoai danh sach eligible (mac dinh: danh dau + bo qua, dong bo qua Redis)")
     a = ap.parse_args(argv)
 
     logger = FileLogger(log_path)
@@ -269,37 +248,12 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         return 0
 
     otp_cfg_all = load_otp_config(a.gmail_config)
-    cfg_proxy = otp_cfg_all.proxy
-    cfg_redis = otp_cfg_all.redis
-    cli_pg = bool(a.proxy_guard or a.proxy_guard_url or a.proxy_country or a.proxy_pool or a.proxy_tag or a.proxy_round_robin)
-    cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
-    proxy_enabled = (not a.no_proxy) and bool(cli_pg or a.proxy or a.proxy_file or a.check_proxy or cfg_enabled)
-    proxy_ctrl = None
-    if proxy_enabled:
-        eff_use_pg = cli_pg or (bool(cfg_proxy.use_proxy_guard) if cfg_proxy else False) or (a.check_proxy and not a.proxy and not a.proxy_file)
-        eff_fb_proxy = a.proxy or (cfg_proxy.fallback_proxy if cfg_proxy else "")
-        eff_fb_file = a.proxy_file or (cfg_proxy.fallback_file if cfg_proxy else "")
-        if eff_fb_file and not os.path.isabs(eff_fb_file):
-            eff_fb_file = os.path.join(base_dir, eff_fb_file)
-        env_pg_url = (os.environ.get("PROXY_GUARD_URL") or "").strip()
-        env_pg_pool = (os.environ.get("PROXY_GUARD_POOL") or "").strip()
-        eff_pool = normalize_proxy_pool(a.proxy_pool or env_pg_pool or (cfg_proxy.pool if cfg_proxy else ""))
-        proxy_ctrl = ProxySessionController(
-            use_proxy_guard=eff_use_pg,
-            proxy_guard_url=(a.proxy_guard_url or env_pg_url or (cfg_proxy.proxy_guard_url if cfg_proxy else "") or DEFAULT_PROXY_GUARD_URL),
-            country=(a.proxy_country or (cfg_proxy.country if cfg_proxy else "")),
-            strategy=(a.proxy_strategy or (cfg_proxy.strategy if cfg_proxy else "") or "round_robin"),
-            pool=eff_pool,
-            round_robin=(False if a.no_proxy_round_robin else bool(a.proxy_round_robin or (cfg_proxy.round_robin if cfg_proxy else False))),
-            tag=(a.proxy_tag or (cfg_proxy.tag if cfg_proxy else "")),
-            session_id=(a.proxy_session or (cfg_proxy.session_id if cfg_proxy else "")),
-            mode=(a.proxy_mode or (cfg_proxy.mode if cfg_proxy else "") or "upstream"),
-            fallback_proxy=eff_fb_proxy,
-            fallback_file=eff_fb_file,
-            apply_system_proxy=(not a.no_system_proxy) and (not a.check_proxy) and (cfg_proxy.apply_system_proxy if cfg_proxy else True),
-            rotate_per_device=bool(a.rotate_proxy_per_device or (cfg_proxy.rotate_per_device if cfg_proxy else False)),
-            logger=logger,
-        )
+    proxy_ctrl = build_proxy_controller_from_args(
+        a,
+        otp_cfg_all.proxy,
+        base_cfg_dir=base_dir,
+        logger=logger,
+    )
 
     if a.check_proxy:
         assert proxy_ctrl is not None
@@ -317,21 +271,11 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
         finally:
             proxy_ctrl.stop()
 
-    env_redis_url = (os.environ.get("MYASUS_REDIS_URL") or os.environ.get("REDIS_URL") or "").strip()
-    eff_redis_url = (a.redis_url or env_redis_url or (cfg_redis.url if cfg_redis else "")).strip()
-    redis_enabled = (not a.no_redis) and bool(eff_redis_url) and bool(
-        a.redis_url or env_redis_url or a.check_redis or a.push_devices or a.watch_redis or (cfg_redis and cfg_redis.enabled)
+    redis_coord = build_redis_coordinator_from_args(
+        a,
+        otp_cfg_all.redis,
+        logger=logger,
     )
-    redis_coord = None
-    if redis_enabled:
-        redis_coord = RedisCoordinator(
-            url=eff_redis_url,
-            tls=(cfg_redis.tls if cfg_redis else None),
-            prefix=(a.redis_prefix or (cfg_redis.prefix if cfg_redis else "myasus")),
-            lock_ttl_sec=(cfg_redis.lock_ttl_sec if cfg_redis else 300),
-            worker_id=(a.worker_id or (cfg_redis.worker_id if cfg_redis else "")),
-            logger=logger,
-        )
 
     if a.check_redis:
         if redis_coord is None:
@@ -341,7 +285,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             ok_r = redis_coord.connect()
             if not ok_r:
                 return 1
-            remote_cnt = len(redis_coord._client.hgetall_dict(redis_coord.state_hash_key))
+            remote_cnt = redis_coord.count_state_entries()
             logger.log("[REDIS CHECK] OK -> state_hash=%s entries=%d" % (redis_coord.state_hash_key, remote_cnt))
             return 0
         finally:
@@ -408,7 +352,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             logger.log(f"[PROXY] Pre-flight check FAILED ({proxy_detail}) -> chay khong proxy (none).")
             proxy_ctrl = None
 
-    if redis_coord is not None and not a.dry_run:
+    if redis_coord is not None and (not a.dry_run or a.redis_only):
         redis_coord.connect()
 
     try:
@@ -446,6 +390,7 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
                 wait_hours=a.wait_hours,
                 max_per_account=a.max_per_account,
                 no_account_switch=a.no_account_switch,
+                redis_pull_devices=a.redis_pull_devices,
             )
             rc, _, _ = service.run_single(
                 cn=a.cn,
@@ -461,14 +406,24 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             service.refresh_report(a.report_csv, devices=rep_devs, eligible_subs=eligible_subs)
             return rc
 
-        if not os.path.exists(a.input):
-            logger.log("找不到设备列表文件：%s（请传入 --cn 或提供 devices.txt）" % a.input)
-            return 2
+        if a.redis_only:
+            if redis_coord is None or not redis_coord.active:
+                logger.log("--redis-only can ket noi Redis (dat MYASUS_REDIS_URL trong config/.env, khong dung --no-redis).")
+                return 2
+            all_devices = redis_coord.pull_devices()
+            if not all_devices:
+                logger.log("[REDIS] Khong co thiet bi nao tren %s (dung `python .\\redeem_worker.py --push-devices` de day devices.txt len)." % redis_coord.devices_hash_key)
+                return 2
+            logger.log("[REDIS] Lay %d thiet bi tu %s (bo qua devices.txt)." % (len(all_devices), redis_coord.devices_hash_key))
+        else:
+            if not os.path.exists(a.input):
+                logger.log("找不到设备列表文件：%s（请传入 --cn 或提供 devices.txt）" % a.input)
+                return 2
 
-        all_devices = load_devices(a.input, logger=logger)
-        if not all_devices:
-            logger.log("设备列表为空：%s" % a.input)
-            return 2
+            all_devices = load_devices(a.input, logger=logger)
+            if not all_devices:
+                logger.log("设备列表为空：%s" % a.input)
+                return 2
 
         if a.sub != "all":
             devices = [
@@ -519,6 +474,8 @@ def run_redeem_cli(base_dir: str, argv=None) -> int:
             force_retry=a.force_retry,
             max_per_account=a.max_per_account,
             no_account_switch=a.no_account_switch,
+            redis_pull_devices=(a.redis_pull_devices or a.redis_only),
+            skip_ineligible=(not a.no_skip_ineligible),
         )
         return service.run_batch(
             devices=devices,

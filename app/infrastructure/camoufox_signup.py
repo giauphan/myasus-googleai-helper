@@ -228,6 +228,16 @@ class CamoufoxAsusAccountDriver:
             self.logout_current_account()
             return False
 
+    def clear_sso_data(self) -> bool:
+        ok, _ = self.logout_current_account()
+        return bool(ok)
+
+    def recover_error_page(self) -> bool:
+        return self.reset_context()
+
+    def set_proxy_server(self, proxy_server: str) -> None:
+        self.proxy_server = (proxy_server or "").strip()
+
     def prepare_register_form(self, email_addr: str, password: str) -> Tuple[bool, str]:
         self._last_email = (email_addr or "").strip().lower()
         try:
@@ -792,10 +802,19 @@ class CamoufoxAsusAccountDriver:
                 parsed_now = urllib.parse.urlparse(page.url or "")
                 cur_host = (parsed_now.hostname or "").lower()
                 cur_path = (parsed_now.path or "").lower()
-                if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "registerform", "overview.aspx", "myproducts.aspx")) and "loginform" not in cur_path and "signin" not in cur_path:
+                if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "registerform", "overview.aspx", "myproducts.aspx", "member")) and "loginform" not in cur_path and "signin" not in cur_path:
                     time.sleep(1.2)
                     self._log(f"[CAMOUFOX] Login OK -> {page.url}")
                     return True, "logged_in"
+                if cur_host.endswith("asus.com") and not any(k in cur_path for k in ("loginform", "signin", "verifymfa")):
+                    try:
+                        ck_names = {str(c.get("name") or "").lower() for c in (page.context.cookies() or []) if "asus.com" in str(c.get("domain") or "").lower()}
+                    except Exception:
+                        ck_names = set()
+                    if "aticket" in ck_names and "ssoauth" in ck_names:
+                        time.sleep(0.8)
+                        self._log(f"[CAMOUFOX] Login OK via SSO cookies -> {page.url}")
+                        return True, "logged_in"
                 _, sso_st = self.probe_sso_state()
                 if (sso_st == "otp" or "verifymfa" in cur_path) and not otp_handled:
                     otp_handled = True
