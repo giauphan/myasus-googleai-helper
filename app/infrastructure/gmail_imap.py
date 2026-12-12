@@ -197,7 +197,16 @@ class GmailImapOtpProvider:
             except Exception:
                 pass
 
-    def _scan_folder_for_otp(self, conn, folder: str, baseline_uid: int, seen_uids: set, target_to: str):
+    def _scan_folder_for_otp(
+        self,
+        conn,
+        folder: str,
+        baseline_uid: int,
+        seen_uids: set,
+        target_to: str,
+        *,
+        max_age_sec: float = 240.0,
+    ):
         try:
             typ, _ = conn.select(folder, readonly=True)
             if typ != "OK":
@@ -223,7 +232,7 @@ class GmailImapOtpProvider:
                         dt_hdr = hdr_msg.get("Date")
                         if dt_hdr:
                             dt = email.utils.parsedate_to_datetime(dt_hdr)
-                            if dt is not None and (time.time() - dt.timestamp()) > 240.0:
+                            if dt is not None and (time.time() - dt.timestamp()) > max_age_sec:
                                 continue
                     except Exception:
                         pass
@@ -237,6 +246,7 @@ class GmailImapOtpProvider:
     def wait_for_otp(self, target_to: str = "", timeout_sec: float = 60.0, poll_interval: float = 3.0, min_uid=None):
         inbox_baseline = self.snapshot_cursor() if min_uid is None else int(min_uid)
         spam_baseline = getattr(self, "_spam_cursor", None)
+        max_age_sec = 30.0 if inbox_baseline <= 0 else 240.0
         deadline = time.time() + max(10.0, float(timeout_sec))
         seen_uids = set()
 
@@ -247,10 +257,14 @@ class GmailImapOtpProvider:
                 conn = self._connect()
                 if spam_baseline is None:
                     spam_baseline = self._max_uid_in_folder(conn, '"[Gmail]/Spam"')
-                code, subj, to_hdr = self._scan_folder_for_otp(conn, "INBOX", inbox_baseline, seen_uids, target_to)
+                code, subj, to_hdr = self._scan_folder_for_otp(
+                    conn, "INBOX", inbox_baseline, seen_uids, target_to, max_age_sec=max_age_sec
+                )
                 if code:
                     return code, subj, to_hdr
-                code, subj, to_hdr = self._scan_folder_for_otp(conn, '"[Gmail]/Spam"', spam_baseline, seen_uids, target_to)
+                code, subj, to_hdr = self._scan_folder_for_otp(
+                    conn, '"[Gmail]/Spam"', spam_baseline, seen_uids, target_to, max_age_sec=max_age_sec
+                )
                 if code:
                     return code, subj, to_hdr
             except Exception as exc:

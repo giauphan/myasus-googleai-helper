@@ -333,3 +333,81 @@ def test_login_via_cookies_refreshes_user_center_before_form_submit(monkeypatch)
     assert ok is True and det == "cookie_login_ok"
     assert calls == ["logout", "import", "refresh_tab"]
 
+
+def test_extract_asus_otp_ignores_html_style_numbers_and_parses_vietnamese():
+    from app.domain.parsers import extract_asus_otp_from_email
+
+    raw = (
+        b"From: ASUS Account <noreply@asus.com>\r\n"
+        b"To: asus1@domain.example\r\n"
+        b"Subject: ASUS Verification\r\n"
+        b"Content-Type: text/html; charset=utf-8\r\n\r\n"
+        b"<html><head><style>.box{z-index:100000;color:#333333;}</style></head>"
+        b"<body><p>ASUS: M\xc3\xa3 x\xc3\xa1c minh c\xe1\xbb\xa7a b\xe1\xba\xa1n l\xc3\xa0: <b>654321</b></p></body></html>"
+    )
+    code, _subj, _to = extract_asus_otp_from_email(raw, target_to="asus1@domain.example")
+    assert code == "654321"
+
+
+def test_switcher_refreshes_otp_cursor_after_cookie_login_fallback():
+    from app.application.account_switch_usecase import AccountSwitcher
+
+    uid_counter = {"n": 100}
+    seen_min_uids = []
+
+    class FakeOtp:
+        def snapshot_cursor(self):
+            return uid_counter["n"]
+
+        def wait_for_otp(self, *, target_to="", timeout_sec=60.0, poll_interval=3.0, min_uid=None):
+            seen_min_uids.append(min_uid)
+            return "999888", "ASUS OTP", target_to
+
+    class FakeUi:
+        def __init__(self):
+            self.logged_in = False
+
+        def is_running(self):
+            return True
+
+        def switch_cached_account(self, _t):
+            return False, ""
+
+        def probe_current_account(self):
+            return "owner@domain.example" if self.logged_in else ""
+
+        def probe_sso_state(self):
+            return ("owner@domain.example", "none") if self.logged_in else ("", "otp")
+
+        def logout_current_account(self):
+            return True, ""
+
+        def prepare_login_form(self, _e, _p=""):
+            return True, "clicked=True"
+
+        def fill_otp_code(self, code):
+            if code == "999888":
+                self.logged_in = True
+                return True
+            return False
+
+    def failing_cookie_login(_e, _p):
+        # Simulate Camoufox triggering an older OTP email (UID 101) before failing
+        uid_counter["n"] = 101
+        return False, "LOGIN_TIMEOUT"
+
+    sw = AccountSwitcher(
+        state_store=type("S", (), {"items": {"SN1": {"account": "owner@domain.example"}}, "get": lambda self, sn: self.items.get(sn, {})})(),
+        account_store=type("A", (), {"accounts": {"owner@domain.example": {"password": "pw"}}, "default_max_devices": 2, "add_or_update": lambda self, *a, **kw: None})(),
+        ui=FakeUi(),
+        clipboard=type("C", (), {"copy": lambda self, _t: True})(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        prompter=type("P", (), {"print_line": lambda self, _m: None, "prompt": lambda self, _m: ""})(),
+        otp_client=FakeOtp(),
+        cookie_login_fn=failing_cookie_login,
+    )
+    acc, ok = sw.ensure_for_device("SN1", max_per_account=2)
+    assert ok is True and acc == "owner@domain.example"
+    assert seen_min_uids == [101]
+
+

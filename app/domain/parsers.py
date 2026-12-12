@@ -3,6 +3,7 @@
 
 import email
 from email.header import decode_header
+import html as _html
 import re
 import urllib.parse
 
@@ -10,12 +11,15 @@ _OFFER_URL_RE = re.compile(
     r"https?://one\.google\.com/(?:u/\d+/)?offer/[^\s\"'<>&#]+",
     re.I,
 )
+_STYLE_SCRIPT_RE = re.compile(r"<(style|script|head)\b[^>]*>.*?</\1>", re.I | re.S)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _OTP_CTX_RE = re.compile(
     r"(?:verification\s*code|verify\s*code|security\s*code|one[-\s]*time\s*password|"
-    r"otp|認證碼|驗證碼|验证码|安全碼|安全码)[^\d\r\n]{0,35}(\d{4,8})\b",
+    r"mã\s*xác\s*minh|mã\s*xác\s*thực|mã\s*bảo\s*mật|"
+    r"otp|認證碼|驗證碼|验证码|安全碼|安全码)[^\d\r\n]{0,45}(\d{6}|\d{4,8})\b",
     re.I,
 )
+_STANDALONE_6_RE = re.compile(r"(?<![#\w/.-])\b(\d{6})\b(?![\w%])")
 _STANDALONE_CODE_RE = re.compile(r"(?<![#\w/.-])\b(\d{6}|\d{5}|\d{4}|\d{8})\b(?![\w%])")
 
 
@@ -90,7 +94,9 @@ def _extract_email_bodies(msg) -> str:
     text = "\n".join(plain_parts).strip()
     if not text and html_parts:
         raw_html = "\n".join(html_parts)
-        text = re.sub(r"\s+", " ", _HTML_TAG_RE.sub(" ", raw_html)).strip()
+        cleaned_html = _STYLE_SCRIPT_RE.sub(" ", raw_html)
+        text = _html.unescape(_HTML_TAG_RE.sub(" ", cleaned_html))
+        text = re.sub(r"\s+", " ", text).strip()
     return text
 
 
@@ -126,6 +132,9 @@ def extract_asus_otp_from_email(raw_bytes: bytes, target_to: str = ""):
         cand = m.group(1)
         if len(cand) == 4 and (cand.startswith("19") or cand.startswith("20")):
             continue
+        return cand, subj, to_hdr
+
+    for cand in _STANDALONE_6_RE.findall(body):
         return cand, subj, to_hdr
 
     for cand in _STANDALONE_CODE_RE.findall(body):

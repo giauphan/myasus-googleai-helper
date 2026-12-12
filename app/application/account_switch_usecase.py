@@ -170,6 +170,9 @@ class AccountSwitcher:
                 "Form dang nhap cho '%s' chua xac nhan (%s) -> thu click that bang UIA..."
                 % (email_addr, ui_detail or "-")
             )
+            fresh_cur_retry = self._snapshot_otp_cursor()
+            if fresh_cur_retry is not None:
+                otp_cursor = fresh_cur_retry
             prepped, ui_detail = self.ui.prepare_login_form(email_addr, password)
             if is_rate_limit_detail(ui_detail):
                 rate_limit_handled = True
@@ -204,10 +207,11 @@ class AccountSwitcher:
         return normalize_email(self.ui.probe_current_account()), "none"
 
     def _snapshot_otp_cursor(self) -> Optional[int]:
-        if self.otp_client is None:
+        otp_client = getattr(self, "otp_client", None)
+        if otp_client is None:
             return None
         try:
-            return self.otp_client.snapshot_cursor()
+            return otp_client.snapshot_cursor()
         except Exception:
             return None
 
@@ -402,6 +406,9 @@ class AccountSwitcher:
                     retried_click = True
                     last_click_ts = time.time()
                     self.logger.log("MyASUS van o form dang nhap cho '%s' -> tu dong thu bam '登入' lai 1 lan..." % norm_target)
+                    fresh_cur_reclick = self._snapshot_otp_cursor()
+                    if fresh_cur_reclick is not None:
+                        otp_cursor = fresh_cur_reclick
                     det_r = ""
                     try:
                         _, det_r = self.ui.prepare_login_form(norm_target, password)
@@ -532,6 +539,9 @@ class AccountSwitcher:
         if active and active != norm_target:
             self.ui.logout_current_account()
 
+        # Always snapshot IMAP UID right before submitting MyASUS login form so an older OTP
+        # from Camoufox cookie-login or an earlier attempt can never be picked up as expired.
+        self._last_prepare_otp_cursor = self._snapshot_otp_cursor()
         prepped, detail_or_acc = self.ui.prepare_login_form(norm_target, password)
         maybe_acc = normalize_email(detail_or_acc)
         if "@" in maybe_acc and " " not in maybe_acc and maybe_acc == norm_target:
@@ -553,8 +563,11 @@ class AccountSwitcher:
         self._wait_pending_rate_limit(owner)
         self._notify_account_rotate("switch_owner:%s" % owner)
         pw = self._resolve_password(owner)
+        self._last_prepare_otp_cursor = None
         otp_cursor = self._snapshot_otp_cursor()
         switched, prepped, ui_detail = self._try_switch_or_prepare_login(owner, pw, cur)
+        if getattr(self, "_last_prepare_otp_cursor", None) is not None:
+            otp_cursor = self._last_prepare_otp_cursor
         if switched:
             self.logger.log("Da chuyen nhanh sang tai khoan cu '%s' qua MyASUS SSO." % owner)
             self._touch_account(owner, max_per_account)
@@ -603,8 +616,11 @@ class AccountSwitcher:
             self._wait_pending_rate_limit(c_email)
             self._notify_account_rotate("switch_account:%s" % c_email)
             c_pw = cand.get("password") or self._resolve_password(c_email)
+            self._last_prepare_otp_cursor = None
             otp_cursor = self._snapshot_otp_cursor()
             switched, prepped, ui_detail = self._try_switch_or_prepare_login(c_email, c_pw, cur)
+            if getattr(self, "_last_prepare_otp_cursor", None) is not None:
+                otp_cursor = self._last_prepare_otp_cursor
             if switched:
                 self.logger.log("Da chuyen nhanh sang tai khoan '%s' qua MyASUS SSO." % c_email)
                 self._touch_account(c_email, max_per_account)
