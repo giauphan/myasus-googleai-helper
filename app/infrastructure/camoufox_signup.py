@@ -661,6 +661,55 @@ class CamoufoxAsusAccountDriver:
         except Exception:
             return False
 
+    @staticmethod
+    def _dismiss_cookie_banner(page) -> bool:
+        """Dismiss ASUS / OneTrust cookie consent overlays that can obscure the Sign In button on US/EU/JP pages."""
+        if page is None:
+            return False
+        try:
+            clicked = bool(
+                page.evaluate(
+                    """() => {
+                      const isVis = (el) => {
+                        if (!el) return false;
+                        const r = el.getBoundingClientRect();
+                        if (r.width <= 4 || r.height <= 4) return false;
+                        const st = getComputedStyle(el);
+                        return st.visibility !== 'hidden' && st.display !== 'none' && st.opacity !== '0';
+                      };
+                      const directSels = [
+                        '#onetrust-accept-btn-handler',
+                        '.cookie-btn-yes',
+                        '.btn-asus-cookie-accept',
+                        '[class*="cookie"] button[class*="accept" i]',
+                        '[class*="cookie"] a[class*="accept" i]',
+                        '[id*="cookie"] button',
+                      ];
+                      for (const sel of directSels) {
+                        const el = document.querySelector(sel);
+                        if (isVis(el)) { el.click(); return true; }
+                      }
+                      const containers = Array.from(document.querySelectorAll('div, section, aside, footer, [role="dialog"]')).filter(el => {
+                        if (!isVis(el)) return false;
+                        const txt = (el.innerText || '').toLowerCase();
+                        return txt.includes('uses cookies') || txt.includes('cookie policy') || txt.includes('similar technologies') || txt.includes('cookie 設定');
+                      });
+                      const acceptRe = /^(yes|accept|accept all|allow all|agree|i agree|ok|got it|chấp nhận|đồng ý|tôi đồng ý|同意|接受|全部接受|確定)$/i;
+                      for (const box of containers) {
+                        const btns = Array.from(box.querySelectorAll('button, a, [role="button"], input[type="button"]')).filter(isVis);
+                        const hit = btns.find(b => acceptRe.test((b.textContent || b.value || '').trim()));
+                        if (hit) { hit.click(); return true; }
+                      }
+                      return false;
+                    }"""
+                )
+            )
+            if clicked:
+                time.sleep(0.35)
+            return clicked
+        except Exception:
+            return False
+
     def login_account(
         self,
         email_addr: str,
@@ -684,15 +733,15 @@ class CamoufoxAsusAccountDriver:
         # redirect (required for ASUS SSO to set the account.asus.com session cookie/aticket).
         target_login_entry = (login_url or DEFAULT_ASUS_PRODUCT_REG_URL).strip()
         goto_err = ""
-        for goto_try in range(3):
+        for goto_try in range(2):
             try:
-                page.goto(target_login_entry, wait_until="domcontentloaded", timeout=35000)
+                page.goto(target_login_entry, wait_until="domcontentloaded", timeout=20000)
                 goto_err = ""
                 break
             except Exception as exc:
                 goto_err = str(exc)
-                if goto_try < 2:
-                    time.sleep(2.0 * (goto_try + 1))
+                if goto_try < 1:
+                    time.sleep(1.5)
         if goto_err:
             if any(k in goto_err for k in ("NS_ERROR_PROXY", "PROXY", "ERR_PROXY")):
                 return False, f"PAGE_ERROR_PROXY_FAILED: {goto_err}"
@@ -734,7 +783,8 @@ class CamoufoxAsusAccountDriver:
             except Exception:
                 baseline_uid = 0
 
-        time.sleep(0.6)
+        time.sleep(0.5)
+        self._dismiss_cookie_banner(page)
         for sel, val in (("#txtMail", email_addr), ("#txtPassword1", password)):
             try:
                 loc = page.locator(sel).first
@@ -748,6 +798,7 @@ class CamoufoxAsusAccountDriver:
             time.sleep(0.2)
 
         time.sleep(0.4)
+        self._dismiss_cookie_banner(page)
         btn_info = page.evaluate(
             """() => {
               const isVis = (el) => {
