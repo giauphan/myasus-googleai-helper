@@ -411,3 +411,77 @@ def test_switcher_refreshes_otp_cursor_after_cookie_login_fallback():
     assert seen_min_uids == [101]
 
 
+def test_rate_limit_rotate_does_not_poison_residential_pool_or_disable_session():
+    from app.infrastructure.proxy_guard import ProxyLease, ProxySessionController
+
+    lease1 = ProxyLease(protocol="socks5", host="gw-us.example.com", port=9521, proxy_id="p_res_1", country="US", pool="residential", source="proxy_guard")
+    reported = []
+
+    class FakeClient:
+        def lease_next(self, **_kw):
+            return None, "HTTP 404: No healthy upstream proxy available in pool 'residential'"
+
+        def report_health(self, proxy_id, *, success, **_kw):
+            reported.append((proxy_id, success))
+
+    class FakeRelay:
+        port = 59123
+        local_url = "http://127.0.0.1:59123"
+
+        def __init__(self):
+            self.leases = []
+
+        def set_lease(self, lease):
+            self.leases.append(lease.proxy_id)
+
+        def snapshot_and_reset_stats(self):
+            return 0, 0, 0, 0
+
+        def stop(self):
+            raise AssertionError("relay should not be stopped on soft rate_limit 404")
+
+    ctrl = ProxySessionController(use_proxy_guard=False, pool="residential", round_robin=True, apply_system_proxy=False)
+    ctrl._client = FakeClient()
+    ctrl._relay = FakeRelay()
+    ctrl._started = True
+    ctrl._current_lease = lease1
+
+    rotated = ctrl.rotate(reason="rate_limit_60s:asus1@domain.example")
+    assert rotated is False
+    assert ctrl._disabled_for_session is False
+    assert ctrl.active is True
+    assert ctrl.current_lease is lease1
+    assert "p_res_1" not in ctrl._failed_proxy_ids
+    assert reported == []
+
+
+def test_camoufox_leak_guard_prefs_and_expanded_geo_sync():
+    from app.infrastructure.camoufox_signup import (
+        CamoufoxAsusAccountDriver,
+        PROXY_LEAK_GUARD_PREFS,
+        geo_context_kwargs,
+    )
+
+    assert PROXY_LEAK_GUARD_PREFS["media.peerconnection.ice.no_host"] is True
+    assert PROXY_LEAK_GUARD_PREFS["media.peerconnection.ice.proxy_only_if_behind_proxy"] is True
+    assert PROXY_LEAK_GUARD_PREFS["network.trr.mode"] == 5
+    assert PROXY_LEAK_GUARD_PREFS["network.dns.disableIPv6"] is True
+    assert geo_context_kwargs("SG") == {"locale": "en-SG", "timezone_id": "Asia/Singapore"}
+    assert geo_context_kwargs("de") == {"locale": "de-DE", "timezone_id": "Europe/Berlin"}
+
+    drv = CamoufoxAsusAccountDriver(proxy_server="http://127.0.0.1:59123", geo_country="US")
+    drv.reset_context(geo_country="JP")
+    assert drv.geo_country == "JP"
+    assert drv._ctx_kwargs()["timezone_id"] == "Asia/Tokyo"
+
+
+def test_sticky_session_auto_generates_session_id():
+    from app.infrastructure.proxy_guard import ProxySessionController
+
+    ctrl = ProxySessionController(strategy="sticky_session", round_robin=False, apply_system_proxy=False)
+    assert ctrl.strategy == "sticky_session"
+    assert ctrl.session_id.startswith("sess-") and len(ctrl.session_id) > 8
+
+
+
+

@@ -26,6 +26,37 @@ _GEO_CONTEXT = {
     "GB": {"locale": "en-GB", "timezone_id": "Europe/London"},
     "UK": {"locale": "en-GB", "timezone_id": "Europe/London"},
     "TW": {"locale": "zh-TW", "timezone_id": "Asia/Taipei"},
+    "SG": {"locale": "en-SG", "timezone_id": "Asia/Singapore"},
+    "HK": {"locale": "zh-HK", "timezone_id": "Asia/Hong_Kong"},
+    "KR": {"locale": "ko-KR", "timezone_id": "Asia/Seoul"},
+    "CA": {"locale": "en-CA", "timezone_id": "America/Toronto"},
+    "AU": {"locale": "en-AU", "timezone_id": "Australia/Sydney"},
+    "DE": {"locale": "de-DE", "timezone_id": "Europe/Berlin"},
+    "FR": {"locale": "fr-FR", "timezone_id": "Europe/Paris"},
+    "NL": {"locale": "nl-NL", "timezone_id": "Europe/Amsterdam"},
+    "TH": {"locale": "th-TH", "timezone_id": "Asia/Bangkok"},
+    "MY": {"locale": "ms-MY", "timezone_id": "Asia/Kuala_Lumpur"},
+    "ID": {"locale": "id-ID", "timezone_id": "Asia/Jakarta"},
+    "PH": {"locale": "en-PH", "timezone_id": "Asia/Manila"},
+    "IN": {"locale": "en-IN", "timezone_id": "Asia/Kolkata"},
+    "BR": {"locale": "pt-BR", "timezone_id": "America/Sao_Paulo"},
+    "MX": {"locale": "es-MX", "timezone_id": "America/Mexico_City"},
+    "ES": {"locale": "es-ES", "timezone_id": "Europe/Madrid"},
+    "IT": {"locale": "it-IT", "timezone_id": "Europe/Rome"},
+    "PL": {"locale": "pl-PL", "timezone_id": "Europe/Warsaw"},
+    "SE": {"locale": "sv-SE", "timezone_id": "Europe/Stockholm"},
+    "CH": {"locale": "de-CH", "timezone_id": "Europe/Zurich"},
+}
+
+# Firefox prefs applied whenever a proxy (HTTP or SOCKS5 local relay) is active to prevent
+# WebRTC STUN real-IP leaks, DoH bypass, and IPv6 DNS leaks.
+PROXY_LEAK_GUARD_PREFS = {
+    "media.peerconnection.ice.no_host": True,
+    "media.peerconnection.ice.proxy_only_if_behind_proxy": True,
+    "media.peerconnection.ice.default_address_only": True,
+    "network.trr.mode": 5,
+    "network.dns.disableIPv6": True,
+    "network.proxy.socks_remote_dns": True,
 }
 
 
@@ -79,29 +110,36 @@ class CamoufoxAsusAccountDriver:
                 "Chua cai dat 'camoufox'. Chay: pip install -U camoufox && python -m camoufox fetch"
             ) from exc
 
-        kwargs = {"headless": self.headless}
+        kwargs = {"headless": self.headless, "humanize": True}
         if sys.platform == "win32":
             kwargs["os"] = "windows"
         if self.proxy_server:
             kwargs["proxy"] = {"server": self.proxy_server}
+            kwargs["firefox_user_prefs"] = dict(PROXY_LEAK_GUARD_PREFS)
 
-        try:
-            self._cm = Camoufox(**kwargs)
-            self._browser = self._cm.__enter__()
-        except TypeError:
-            # Fallback if installed camoufox version rejects os=...
-            kwargs.pop("os", None)
+        # Graceful fallback if an older Camoufox release rejects optional kwargs
+        optional_drop_order = ("os", "humanize", "firefox_user_prefs")
+        last_exc = None
+        for drop_idx in range(len(optional_drop_order) + 1):
             try:
                 self._cm = Camoufox(**kwargs)
                 self._browser = self._cm.__enter__()
+                last_exc = None
+                break
+            except TypeError as exc:
+                last_exc = exc
+                self._cm = None
+                self._browser = None
+                if drop_idx < len(optional_drop_order):
+                    kwargs.pop(optional_drop_order[drop_idx], None)
+                    continue
+                break
             except Exception as exc:
                 self._cm = None
                 self._browser = None
                 raise RuntimeError(f"Khong khoi dong duoc Camoufox: {exc}") from exc
-        except Exception as exc:
-            self._cm = None
-            self._browser = None
-            raise RuntimeError(f"Khong khoi dong duoc Camoufox: {exc}") from exc
+        if last_exc is not None:
+            raise RuntimeError(f"Khong khoi dong duoc Camoufox: {last_exc}") from last_exc
 
         if hasattr(self._browser, "new_context"):
             ctx_kwargs = self._ctx_kwargs()
@@ -201,8 +239,13 @@ class CamoufoxAsusAccountDriver:
             pass
         return True, ""
 
-    def reset_context(self) -> bool:
-        """Recycle browser context/page so Firefox drops persistent keep-alive tunnels and uses the new rotated proxy IP."""
+    def set_geo_country(self, country: str) -> None:
+        self.geo_country = (country or "").strip().upper()
+
+    def reset_context(self, *, geo_country: Optional[str] = None) -> bool:
+        """Recycle browser context/page so Firefox drops persistent keep-alive tunnels and matches the new proxy country."""
+        if geo_country is not None:
+            self.set_geo_country(geo_country)
         if not self._started or self._browser is None:
             return False
         if not hasattr(self._browser, "new_context"):

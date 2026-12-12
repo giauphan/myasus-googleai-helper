@@ -374,7 +374,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                 return False
             rotated = proxy_ctrl.rotate(reason=reason, exclude_current=True)
             if rotated:
-                browser.reset_context()
+                browser.reset_context(geo_country=proxy_ctrl.current_country)
                 return True
             if "proxy_err" in (reason or "").lower() or "PAGE_ERROR_PROXY_FAILED" in (reason or ""):
                 proxy_ctrl.stop()
@@ -460,7 +460,7 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     if proxy_ctrl is not None and proxy_ctrl.active:
                         rotated = proxy_ctrl.rotate(reason="rate_limit_60s:signup")
                         if a.camoufox:
-                            ui.reset_context()
+                            ui.reset_context(geo_country=proxy_ctrl.current_country)
                         if rotated:
                             prompter.print_line("[PROXY] ASUS rate-limit 1 phut -> da doi sang IP proxy moi & reset session.")
                             return
@@ -471,14 +471,14 @@ def run_account_cli(default_config_file: str, default_accounts_file: str, argv=N
                     proxy_ctrl.report_result(success=False)
                     proxy_ctrl.rotate(reason=f"form_err:{reason}")
                     if a.camoufox:
-                        ui.reset_context()
+                        ui.reset_context(geo_country=proxy_ctrl.current_country)
 
             while created < total:
                 idx = created
                 if (idx > 0 or consecutive_fails > 0) and proxy_ctrl is not None and proxy_ctrl.active:
                     proxy_ctrl.rotate(reason=f"create_account:{idx + 1}", exclude_current=True)
                     if a.camoufox:
-                        ui.reset_context()
+                        ui.reset_context(geo_country=proxy_ctrl.current_country)
                 if total > 1:
                     prompter.print_line("\n========== TAO TAI KHOAN %d/%d ==========" % (idx + 1, total))
                 rc = create_account_interactive(

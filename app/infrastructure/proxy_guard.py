@@ -24,6 +24,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import select
 import socket
 import ssl
@@ -720,6 +721,10 @@ class LocalAuthProxyRelay:
                 continue
             except OSError:
                 break
+            try:
+                client.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
             t = threading.Thread(target=self._handle_client, args=(client,), daemon=True)
             t.start()
 
@@ -890,6 +895,10 @@ class LocalAuthProxyRelay:
 
                 with self._stats_lock:
                     self._forwarded += 1
+                try:
+                    upstream.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
                 if rest_bytes:
                     upstream.sendall(rest_bytes)
                 self._pipe(client, upstream)
@@ -1234,6 +1243,8 @@ class ProxySessionController:
         self._rr_used: List[str] = []
         if self.round_robin:
             self.strategy = "round_robin"
+        if self.strategy == "sticky_session" and not self.session_id:
+            self.session_id = f"sess-{secrets.token_hex(6)}"
         self.logger = logger
         self._failed_proxy_ids: List[str] = []
         self._failed_host_families = set()
@@ -1435,23 +1446,30 @@ class ProxySessionController:
         if not self._started:
             return self.start()
         reason_low = (reason or "").strip().lower()
-        is_fail_reason = bool(
+        # Only actual proxy/network/auth failures should poison Proxy Guard health or blacklist the node.
+        # ASUS app-level rate_limit_60s / login_fail should rotate to a fresh session/IP WITHOUT
+        # marking the healthy residential gateway dead (which caused HTTP 404 on the whole pool).
+        is_proxy_health_fail = bool(
             mark_failed
-            or reason_low.startswith(("login_fail", "login_net_err", "rate_limit", "form_err", "preflight_fail", "auth_fail", "proxy_err"))
+            or reason_low.startswith(("login_net_err", "form_err", "preflight_fail", "auth_fail", "proxy_err"))
+        )
+        is_soft_rotate_reason = bool(
+            reason_low.startswith(("login_fail", "rate_limit"))
         )
         want_different_ip = bool(
             exclude_current
-            or is_fail_reason
+            or is_proxy_health_fail
+            or is_soft_rotate_reason
             or self.round_robin
             or reason_low.startswith(("create_account", "add_products", "switch_owner", "switch_account"))
         )
         # Flush any recorded stats for the previous lease before rotating.
         prev = self._current_lease
-        if prev is not None and is_fail_reason:
+        if prev is not None and is_proxy_health_fail:
             self._mark_lease_failed(prev)
         if prev is not None and self._client is not None and prev.source in ("proxy_guard", "module_proxy"):
             fwd, tx, rx, last_st = self._relay.snapshot_and_reset_stats()
-            if is_fail_reason:
+            if is_proxy_health_fail:
                 eff_fail_code = 429 if "429" in reason_low else (last_st or None)
                 self._client.report_health(
                     prev.proxy_id,
@@ -1459,7 +1477,7 @@ class ProxySessionController:
                     provider=self.provider,
                     status_code=eff_fail_code,
                     auth_error=(last_st == 407),
-                    rate_limited=("rate_limit" in reason_low or eff_fail_code in (403, 429)),
+                    rate_limited=(eff_fail_code in (403, 429)),
                     forwarded_requests=fwd,
                     bytes_tx=tx,
                     bytes_rx=rx,
@@ -1529,9 +1547,16 @@ class ProxySessionController:
             if rot_try + 1 < max_rot_tries:
                 extra_excl = [lease.proxy_id] if lease.proxy_id else extra_excl
         if max_rot_tries > 1:
-            self._log("[PROXY] Tat ca proxy khi xoay deu loi pre-login check -> tat proxy (none), chay direct.")
-            self._disabled_for_session = True
-            self.stop()
+            if not is_proxy_health_fail and prev is not None:
+                # Keep the existing working proxy active rather than dropping permanently to direct IP
+                # when Proxy Guard temporarily has no alternative healthy lease (HTTP 404).
+                self._current_lease = prev
+                self._relay.set_lease(prev)
+                self._log("[PROXY] Khong co proxy moi tam thoi -> giu nguyen proxy hien tai (%s), KHONG tat sang direct." % (prev.proxy_id or prev.host))
+                return False
+            self._log("[PROXY] Tat ca proxy khi xoay deu loi pre-login check -> tam giu/bo qua luot xoay (khong khoa vinh vien ca phien).")
+            if is_proxy_health_fail:
+                self.stop()
         return False
 
     def report_result(
