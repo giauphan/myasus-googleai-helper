@@ -973,9 +973,14 @@ class WebView2CdpClient:
                     return False
 
                 if m_ok and p_ok and password and not has_captcha:
+                    # Brief human-like pause before submitting so reCAPTCHA v3 finishes collecting
+                    # page telemetry instead of flagging an instant <500ms bot click.
+                    time.sleep(secrets.SystemRandom().uniform(1.6, 2.4))
                     # Step 1: Try real Chromium-trusted CDP mouse click (works for reCAPTCHA v3 / isTrusted handlers)
                     if has_btn and btn_x > 0 and btn_y > 0:
-                        if self._dispatch_trusted_click(ws_url, btn_x, btn_y):
+                        jitter_x = btn_x + secrets.SystemRandom().uniform(-3.0, 3.0)
+                        jitter_y = btn_y + secrets.SystemRandom().uniform(-2.0, 2.0)
+                        if self._dispatch_trusted_click(ws_url, jitter_x, jitter_y):
                             clicked = True
                             click_mode = "cdp_mouse"
                             submitted = _poll_login_transition(8)

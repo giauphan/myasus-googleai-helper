@@ -38,6 +38,29 @@ class PowerShellMyAsusUiDriver:
         except Exception:
             return False
 
+    def is_responding(self) -> bool:
+        """Return False if AsusMyASUS.exe is missing or frozen ('Not Responding')."""
+        try:
+            out = subprocess.check_output(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "$p = Get-Process -Name AsusMyASUS -ErrorAction SilentlyContinue | Select-Object -First 1; "
+                    "if (-not $p) { Write-Output 'MISSING' } elseif ($p.Responding) { Write-Output 'OK' } else { Write-Output 'HUNG' }",
+                ],
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+            ).decode("utf-8", "ignore").strip().upper()
+            return out == "OK"
+        except Exception:
+            return self.is_running()
+
+    def ensure_responsive(self) -> bool:
+        """Auto-restart AsusMyASUS.exe if it is hung ('Not Responding') or closed."""
+        if self.is_responding():
+            return True
+        self._log("[MyASUS] Phat hien MyASUS bi treo (Not Responding) hoac da dong -> tu khoi dong lai sach...")
+        return self.restart_app(wait_sec=12.0)
+
     def cleanup_webview2_bloat(
         self,
         *,
@@ -175,6 +198,11 @@ class PowerShellMyAsusUiDriver:
                 m_det = re.search(r"UI_DETAIL=(.*)", line)
                 if m_det:
                     detail = m_det.group(1).strip()
+        except subprocess.TimeoutExpired as exc:
+            detail = str(exc)
+            if not self.is_responding():
+                self._log("[MyASUS] UIA helper timeout va MyASUS dang Not Responding -> tu khoi dong lai...")
+                self.restart_app(wait_sec=12.0)
         except Exception as exc:
             detail = str(exc)
         finally:

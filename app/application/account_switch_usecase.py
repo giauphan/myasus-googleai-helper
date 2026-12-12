@@ -102,6 +102,14 @@ class AccountSwitcher:
             except Exception:
                 pass
 
+    def _ensure_ui_responsive(self) -> None:
+        fn = getattr(self.ui, "ensure_responsive", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
     def _wait_pending_rate_limit(self, email_label: str) -> None:
         rem = self._rate_limit_until - time.time()
         if rem > 0.5:
@@ -560,6 +568,7 @@ class AccountSwitcher:
 
         self.logger.log("SN=%s thuoc tai khoan cu %s (hien dang dang nhap: %s) -> dang chuyen tai khoan..." % (
             sn, owner, cur or "chua dang nhap"))
+        self._ensure_ui_responsive()
         self._wait_pending_rate_limit(owner)
         self._notify_account_rotate("switch_owner:%s" % owner)
         pw = self._resolve_password(owner)
@@ -613,6 +622,7 @@ class AccountSwitcher:
         )
         if cand:
             c_email = cand["email"]
+            self._ensure_ui_responsive()
             self._wait_pending_rate_limit(c_email)
             self._notify_account_rotate("switch_account:%s" % c_email)
             c_pw = cand.get("password") or self._resolve_password(c_email)

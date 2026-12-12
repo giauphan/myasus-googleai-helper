@@ -483,5 +483,36 @@ def test_sticky_session_auto_generates_session_id():
     assert ctrl.session_id.startswith("sess-") and len(ctrl.session_id) > 8
 
 
+def test_generate_password_uses_only_asus_safe_symbols():
+    from app.domain.policies import generate_password
+
+    allowed_syms = set("!@#$%^?")
+    for _ in range(50):
+        pw = generate_password(14)
+        assert len(pw) == 14
+        assert "&" not in pw and "*" not in pw
+        syms_used = {ch for ch in pw if not ch.isalnum()}
+        assert syms_used and syms_used.issubset(allowed_syms)
+
+
+def test_ensure_responsive_restarts_myasus_when_not_responding():
+    from app.infrastructure.myasus_uia import PowerShellMyAsusUiDriver
+
+    restarted = []
+    d = PowerShellMyAsusUiDriver.__new__(PowerShellMyAsusUiDriver)
+    d._log = lambda _m: None
+    d.is_responding = lambda: False
+    d.restart_app = lambda wait_sec=12.0: (restarted.append(wait_sec), True)[-1]
+
+    assert d.ensure_responsive() is True
+    assert restarted == [12.0]
+
+    restarted.clear()
+    d.is_responding = lambda: True
+    assert d.ensure_responsive() is True
+    assert restarted == []
+
+
+
 
 

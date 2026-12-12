@@ -311,11 +311,11 @@ def next_email_index(accounts_map: dict, base_email: str = "", email_domain: str
 
 
 def generate_password(length: int = 14) -> str:
-    """Generate password meeting ASUS 8-25 char upper/lower/digit/symbol rule."""
+    """Generate password meeting ASUS 8-25 char upper/lower/digit/symbol rule (only ASUS-safe symbols)."""
     upper = "ABCDEFGHJKLMNPQRSTUVWXYZ"
     lower = "abcdefghijkmnopqrstuvwxyz"
     digits = "23456789"
-    syms = "!@#$%^&*"
+    syms = "!@#$%^?"
     chars = [
         secrets.choice(upper),
         secrets.choice(lower),
