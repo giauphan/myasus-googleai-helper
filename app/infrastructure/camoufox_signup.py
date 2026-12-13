@@ -1107,12 +1107,15 @@ class CamoufoxAsusAccountDriver:
         if not self.is_running():
             return "ERROR", "Camoufox chua khoi dong"
         page = self._page
-        captured = {"reg": None, "model": None}
+        captured = {"reg": None, "model": None, "rate_429": ""}
 
         def _on_resp(resp):
             try:
                 u = (resp.url or "").lower()
-                if "productapi/regproduct" in u:
+                st = int(getattr(resp, "status", 0) or 0)
+                if st == 429 and "asus.com" in u:
+                    captured["rate_429"] = u
+                if "productapi/regproduct" in u or "registerproduct" in u:
                     captured["reg"] = resp.json()
                 elif "productapi/getproducttypemodel" in u:
                     captured["model"] = resp.json()
@@ -1131,6 +1134,7 @@ class CamoufoxAsusAccountDriver:
 
             # Give ASUS SPA/client-side redirects (e.g. -> registerform.aspx) time to settle before locating inputs
             time.sleep(2.2)
+            self._dismiss_cookie_banner(page)
             cur_path = _url_path(page.url)
             if "loginform" in cur_path or "signin" in cur_path:
                 return "AUTH_REQUIRED", "Redirected to loginform"
@@ -1188,7 +1192,14 @@ class CamoufoxAsusAccountDriver:
                 page.keyboard.press("Tab")
             except Exception as exc:
                 return "ERROR", f"Dien SN ({sn_sel}) loi tren {page.url}: {exc}"
-            time.sleep(1.8)
+
+            # Wait up to 6s for GetProductTypeModel lookup to finish hydrating CN/Submit fields
+            model_wait_end = time.time() + 6.0
+            while time.time() < model_wait_end:
+                if captured["model"] is not None:
+                    time.sleep(0.5)
+                    break
+                time.sleep(0.25)
 
             # Fill Check Number if the page displays a CheckNum input
             if cn:
@@ -1221,37 +1232,66 @@ class CamoufoxAsusAccountDriver:
                     except Exception:
                         pass
 
-            # Click the product registration submit button
-            sub_info = page.evaluate(
-                """() => {
-                  const isVis = (el) => {
-                    if (!el) return false;
-                    const r = el.getBoundingClientRect();
-                    return r.width > 10 && r.height > 10 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
-                  };
-                  const all = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
-                  const btn = all.find(b => {
-                    if (b.disabled || b.hasAttribute('inert') || /disabled/i.test(b.className || '')) return false;
-                    const t = (b.textContent || b.value || '').trim();
-                    return /^(Đăng ký|Đăng ký sản phẩm|Gửi|Xác nhận|註冊|送出|提交|確認|Register|Submit|Confirm)$/i.test(t);
-                  }) || all.find(b => !b.disabled && /ButtonBlue|btnSubmit|btnRegister/i.test((b.id || '') + ' ' + (b.className || '')));
-                  if (!btn) return { ok: false, x: 0, y: 0 };
-                  btn.scrollIntoView({ block: 'center' });
-                  const r = btn.getBoundingClientRect();
-                  return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
-                }"""
-            ) or {}
+            self._dismiss_cookie_banner(page)
+            # Scroll the product registration submit button into view first, then read fresh coordinates
+            _find_sub_js = """() => {
+              const isVis = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                return r.width > 10 && r.height > 10 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+              };
+              const all = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+              const btn = all.find(b => {
+                if (b.disabled || b.hasAttribute('inert') || /disabled/i.test(b.className || '')) return false;
+                const t = (b.textContent || b.value || '').trim();
+                return /^(Đăng ký|Đăng ký sản phẩm|Gửi|Xác nhận|註冊|送出|提交|確認|Register|Submit|Confirm)$/i.test(t);
+              }) || all.find(b => !b.disabled && /ButtonBlue|btnSubmit|btnRegister/i.test((b.id || '') + ' ' + (b.className || '')));
+              if (!btn) return { ok: false, x: 0, y: 0 };
+              btn.scrollIntoView({ block: 'center' });
+              const r = btn.getBoundingClientRect();
+              return { ok: true, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            }"""
+            sub_info = page.evaluate(_find_sub_js) or {}
+            if sub_info.get("ok"):
+                time.sleep(0.25)
+                sub_info = page.evaluate(_find_sub_js) or sub_info
             if sub_info.get("ok") and sub_info.get("x", 0) > 0:
                 page.mouse.click(int(sub_info["x"]), int(sub_info["y"]))
             else:
                 return "ERROR", "Khong tim thay nut Submit tren product_reg.aspx"
 
-            # Wait up to 15s (or +30s if visible reCAPTCHA challenge appears) for ProductApi/RegProduct JSON
-            deadline = time.time() + 15.0
+            # Wait up to 25s (or +35s if visible reCAPTCHA challenge appears) for ProductApi/RegProduct JSON
+            submit_ts = time.time()
+            deadline = submit_ts + 25.0
             extended_for_captcha = False
+            js_reclicked = False
             while time.time() < deadline:
                 if captured["reg"] is not None:
                     break
+                if captured["rate_429"]:
+                    return "ERROR", f"RATE_LIMIT_429 ({captured['rate_429']})"
+                if not js_reclicked and (time.time() - submit_ts) >= 6.0:
+                    js_reclicked = True
+                    try:
+                        self._dismiss_cookie_banner(page)
+                        page.evaluate(
+                            """() => {
+                              const isVis = (el) => {
+                                if (!el) return false;
+                                const r = el.getBoundingClientRect();
+                                return r.width > 10 && r.height > 10 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                              };
+                              const all = Array.from(document.querySelectorAll('button, a, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                              const btn = all.find(b => {
+                                if (b.disabled || b.hasAttribute('inert') || /disabled/i.test(b.className || '')) return false;
+                                const t = (b.textContent || b.value || '').trim();
+                                return /^(Đăng ký|Đăng ký sản phẩm|Gửi|Xác nhận|註冊|送出|提交|確認|Register|Submit|Confirm)$/i.test(t);
+                              }) || all.find(b => !b.disabled && /ButtonBlue|btnSubmit|btnRegister/i.test((b.id || '') + ' ' + (b.className || '')));
+                              if (btn) btn.click();
+                            }"""
+                        )
+                    except Exception:
+                        pass
                 if not extended_for_captcha:
                     has_cap = page.evaluate(
                         """() => Array.from(document.querySelectorAll('iframe[src*="recaptcha"], iframe[title*="reCAPTCHA" i]')).some(el => {
@@ -1280,7 +1320,21 @@ class CamoufoxAsusAccountDriver:
                     return "INVALID_CN", ui_msg or f"StatusCode={code}"
                 return "ERROR", f"StatusCode={code}: {ui_msg}"
 
-            return "ERROR", "Timeout cho phan hoi ProductApi/RegProduct"
+            # Fallback: inspect visible DOM text if RegProduct response was missed or blocked client-side
+            dom_diag = ""
+            try:
+                dom_text = str(page.evaluate("() => (document.body && document.body.innerText) ? document.body.innerText : ''") or "")
+                low_dom = dom_text.lower()
+                if any(k in low_dom for k in ("already registered", "đã được đăng ký", "已註冊", "已经注册")):
+                    return "OTHER_ACCOUNT", "DOM: already registered"
+                if any(k in low_dom for k in ("mã kiểm tra không đúng", "check number", "số sê-ri không hợp lệ", "invalid serial", "序號錯誤", "檢查碼錯誤")):
+                    return "INVALID_CN", "DOM: invalid SN/CN"
+                if any(k in low_dom for k in ("目前系統無法完成驗證", "too many requests", "vui lòng thử lại sau")):
+                    return "ERROR", "RATE_LIMIT_WAIT_60S"
+                dom_diag = " ".join(dom_text.split())[:140]
+            except Exception:
+                pass
+            return "ERROR", f"Timeout cho phan hoi ProductApi/RegProduct (dom={dom_diag!r})"
         finally:
             try:
                 page.remove_listener("response", _on_resp)

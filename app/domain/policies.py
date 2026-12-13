@@ -450,9 +450,11 @@ def extract_cusid_from_jwt(token: str) -> str:
 
 
 def extract_cusid_from_cookies(cookies) -> str:
-    """Best-effort extraction of ASUS CusID from exported browser cookies."""
+    """Best-effort extraction of ASUS CusID from exported browser cookies (including account.asus.com `mid`)."""
     import urllib.parse
 
+    priority_names = ("cusid", "cus_id", "asus_cusid", "mid", "memberid", "member_id")
+    found = {}
     for c in cookies or []:
         if not isinstance(c, dict):
             continue
@@ -460,14 +462,18 @@ def extract_cusid_from_cookies(cookies) -> str:
         if "asus.com" not in dom:
             continue
         name = str(c.get("name") or "").strip().lower()
-        val = str(c.get("value") or "").strip()
+        val = urllib.parse.unquote(str(c.get("value") or "").strip()).strip()
         if not val:
             continue
-        if name in ("cusid", "cus_id", "asus_cusid", "memberid", "member_id"):
-            return val
-        if "cusid=" in val.lower():
+        if name in priority_names and name not in found:
+            found[name] = val
+        elif "cusid=" in val.lower() and "cusid" not in found:
             parsed = urllib.parse.parse_qs(val, keep_blank_values=False)
             for k, vs in parsed.items():
                 if k.lower() in ("cusid", "cus_id") and vs and vs[0].strip():
-                    return vs[0].strip()
+                    found["cusid"] = vs[0].strip()
+                    break
+    for pname in priority_names:
+        if found.get(pname):
+            return found[pname]
     return ""

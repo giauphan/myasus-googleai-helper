@@ -699,6 +699,9 @@ def test_extract_cusid_from_login_info_jwt_and_cookies():
     assert extract_cusid_from_cookies([
         {"domain": ".asus.com", "name": "SSOAuth", "value": "foo=1&CusID=CK-123&bar=2"}
     ]) == "CK-123"
+    assert extract_cusid_from_cookies([
+        {"domain": "account.asus.com", "name": "mid", "value": "14B7B500-1111-2222-3333-444455556666"}
+    ]) == "14B7B500-1111-2222-3333-444455556666"
 
 
 def test_host_family_does_not_blacklist_generic_backconnect_gateways():
