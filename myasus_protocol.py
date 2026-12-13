@@ -235,13 +235,11 @@ def cmd_token(a):
 
 
 def cmd_redeem(a):
-    import hashlib
     kv = load_kv(a.kv)
-    tpm_hex = hashlib.sha256((a.sn or "MyASUS").encode("utf-8")).hexdigest()[:40].upper()
     payload = {
-        "SN": a.sn, "TPM": tpm_hex, "EventKey": a.event, "Model": a.model,
+        "SN": a.sn, "TPM": "", "EventKey": a.event, "Model": a.model,
         "Project": "MyASUS", "Cusid": a.cusid, "Email": a.email,
-        "Lang": a.lang, "Reserved": "", "CheckNumber": a.cn,
+        "Lang": a.lang, "Reserved": None, "CheckNumber": a.cn,
     }
     res = seal(kv["commonvalidate_secret"], kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"], "CommonRedeem",
                kv, payload, base=a.base, path=PATH_REDEEM, token=a.token, proxy=a.proxy)

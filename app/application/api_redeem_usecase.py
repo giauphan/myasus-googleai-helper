@@ -460,21 +460,32 @@ class ApiRedeemBatchService:
 
                 r_json = redeem_res.get("json")
                 link = _find_offer_url(r_json) or _find_offer_url(redeem_res.get("raw") or "")
+                redeem_code = ""
+                r_code = None
+                if isinstance(r_json, dict):
+                    r_code = r_json.get("Result")
+                    redeem_code = str(r_json.get("RedeemCode") or "").strip()
                 raw_summary = str(r_json or redeem_res.get("raw") or "")[:240]
-                self.logger.log("[API-REDEEM] SN=%s http=%s link=%s resp=%s" % (
-                    sn, redeem_res.get("http"), link or "-", raw_summary))
+                self.logger.log("[API-REDEEM] SN=%s cn=%s http=%s link=%s code=%s resp=%s" % (
+                    sn, dev.cn or "-", redeem_res.get("http"), link or "-", redeem_code or "-", raw_summary))
 
                 events_out = []
                 if link:
                     self.offer_output.append_link(output_path, eff_sub, link)
                     events_out.append("REDEEMED")
                     ok_count += 1
+                elif r_code == 1 and redeem_code:
+                    self.offer_output.append_link(output_path, eff_sub, redeem_code)
+                    events_out.append("REDEEMED")
+                    ok_count += 1
                 else:
                     low_resp = raw_summary.lower()
-                    if "24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp):
+                    if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
                         events_out.append("WAIT_24H")
-                    elif "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
+                    elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
                         events_out.append("INVALID_CN")
+                    elif r_code in (22, 24):
+                        events_out.append("NO_OFFER")
                     else:
                         events_out.append("TRANSIENT_ERR")
 

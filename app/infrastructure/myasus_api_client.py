@@ -137,18 +137,17 @@ class MyAsusRedeemApiClient:
         proxy_url: str = "",
     ) -> dict:
         kv = self._get_kv()
-        tpm_hex = (tpm or "").strip() or hashlib.sha256((sn or "MyASUS").encode("utf-8")).hexdigest()[:40].upper()
         payload = {
             "SN": sn,
-            "TPM": tpm_hex,
+            "TPM": (tpm or "").strip(),
             "EventKey": event_key,
             "Model": model,
             "Project": "MyASUS",
             "Cusid": cusid,
             "Email": email,
             "Lang": lang or "en",
-            "Reserved": "",
-            "CheckNumber": cn,
+            "Reserved": None,
+            "CheckNumber": (cn or "").strip().upper(),
         }
         rsa_xml = kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"]
         return myasus_protocol.seal(
