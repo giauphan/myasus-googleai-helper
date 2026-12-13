@@ -1077,23 +1077,26 @@ class CamoufoxAsusAccountDriver:
                             page.mouse.click(int(rebtn["x"]), int(rebtn["y"]))
                     except Exception:
                         pass
-                err_info = page.evaluate(
-                    """(onMfa) => {
-                      const t = (document.body && document.body.innerText) ? document.body.innerText : '';
-                      if (/chưa được xác minh|Gửi lại Email xác minh|not been verified|account is not verified|unverified|尚未驗證|未驗證|重新寄送驗證信/i.test(t)) {
-                        return { kind: 'unverified', msg: 'ACCOUNT_UNVERIFIED' };
-                      }
-                      if (/目前系統無法完成驗證|請稍候\s*\d+\s*分鐘|too many requests|try again later|vui lòng thử lại sau/i.test(t)) {
-                        return { kind: 'rate_limit', msg: 'RATE_LIMIT_WAIT_60S' };
-                      }
-                      if (onMfa && /đã hết hạn|hết hạn|expired|已過期|過期|mã xác minh không đúng|verification code.*incorrect|invalid.*code|驗證碼錯誤|驗證碼無效/i.test(t)) {
-                        return { kind: 'otp_expired', msg: 'OTP_EXPIRED' };
-                      }
-                      const m = t.match(/密碼錯誤|帳號或密碼|incorrect|wrong password|invalid password|mật khẩu.*không đúng/i);
-                      return m ? { kind: 'bad_login', msg: m[0] } : { kind: '', msg: '' };
-                    }""",
-                    bool(otp_handled or "verifymfa" in cur_path),
-                ) or {}
+                try:
+                    err_info = page.evaluate(
+                        """(onMfa) => {
+                          const t = (document.body && document.body.innerText) ? document.body.innerText : '';
+                          if (/chưa được xác minh|Gửi lại Email xác minh|not been verified|account is not verified|unverified|尚未驗證|未驗證|重新寄送驗證信/i.test(t)) {
+                            return { kind: 'unverified', msg: 'ACCOUNT_UNVERIFIED' };
+                          }
+                          if (/目前系統無法完成驗證|請稍候\s*\d+\s*分鐘|too many requests|try again later|vui lòng thử lại sau/i.test(t)) {
+                            return { kind: 'rate_limit', msg: 'RATE_LIMIT_WAIT_60S' };
+                          }
+                          if (onMfa && /đã hết hạn|hết hạn|expired|已過期|過期|mã xác minh không đúng|verification code.*incorrect|invalid.*code|驗證碼錯誤|驗證碼無效/i.test(t)) {
+                            return { kind: 'otp_expired', msg: 'OTP_EXPIRED' };
+                          }
+                          const m = t.match(/密碼錯誤|帳號或密碼|incorrect|wrong password|invalid password|mật khẩu.*không đúng/i);
+                          return m ? { kind: 'bad_login', msg: m[0] } : { kind: '', msg: '' };
+                        }""",
+                        bool(otp_handled or "verifymfa" in cur_path),
+                    ) or {}
+                except Exception:
+                    continue
                 if err_info.get("kind") == "unverified":
                     return False, "ACCOUNT_UNVERIFIED"
                 if err_info.get("kind") == "rate_limit":
