@@ -170,7 +170,21 @@ def extract_kv_from_dll(dll_path: str) -> Dict[str, str]:
     if missing:
         raise RuntimeError(f"Failed to extract fields from {dll_path}: {', '.join(missing)}")
 
-    return {
+    # Also extract MyASUS SSO OAuth client credentials (for AOCCOauthGetUserDataV1 -> CusId UUID)
+    sso_client_id = ""
+    sso_client_secret = ""
+    sso_redirect_uri = ""
+    for i, (off, s) in enumerate(strs):
+        if s.endswith(".myasus") and i + 2 < len(strs):
+            cand_sec = strs[i + 1][1]
+            cand_redir = strs[i + 2][1]
+            if len(cand_sec) >= 16 and cand_redir.startswith("https://"):
+                sso_client_id = s
+                sso_client_secret = cand_sec
+                sso_redirect_uri = cand_redir
+                break
+
+    out = {
         "kvbox_key": kvbox_key,
         "commonvalidate_secret": commonvalidate_secret,
         "commonvalidate_rsa": commonvalidate_rsa,
@@ -178,6 +192,11 @@ def extract_kv_from_dll(dll_path: str) -> Dict[str, str]:
         "member_token_secret": member_token_secret,
         "member_token_rsa": member_token_rsa,
     }
+    if sso_client_id and sso_client_secret:
+        out["sso_client_id"] = sso_client_id
+        out["sso_client_secret"] = sso_client_secret
+        out["sso_redirect_uri"] = sso_redirect_uri or "https://127.0.0.1/"
+    return out
 
 
 def main(argv=None) -> int:

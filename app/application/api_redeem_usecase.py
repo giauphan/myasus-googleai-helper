@@ -209,9 +209,10 @@ class ApiRedeemBatchService:
                     continue
                 cookies = browser.export_cookies()
                 ticket = _extract_ticket_from_cookies(cookies)
+                get_ud_fn = getattr(self.api, "get_user_data_by_ticket", None)
                 ext_cusid_fn = getattr(browser, "extract_cusid", None)
                 browser_cusid = ""
-                if ticket and callable(ext_cusid_fn):
+                if ticket and not callable(get_ud_fn) and callable(ext_cusid_fn):
                     try:
                         browser_cusid = str(ext_cusid_fn() or "").strip()
                     except Exception:
@@ -225,18 +226,27 @@ class ApiRedeemBatchService:
                 continue
 
             ck_cusid = extract_cusid_from_cookies(cookies)
+            aocc_cusid = ""
             li_cusid = ""
             info_debug = ""
-            if not browser_cusid and not ck_cusid and self.products_api is not None:
+            get_ud_fn = getattr(self.api, "get_user_data_by_ticket", None)
+            if callable(get_ud_fn):
+                try:
+                    ud_res = get_ud_fn(ticket=ticket, proxy_url=self._current_proxy_url())
+                    ud_json = ud_res.get("json") if isinstance(ud_res, dict) else None
+                    aocc_cusid = extract_cusid_from_login_info(ud_json) if isinstance(ud_json, dict) else ""
+                    if not aocc_cusid and isinstance(ud_res, dict):
+                        info_debug = f"aocc_http={ud_res.get('http')} aocc={str(ud_json)[:160]}"
+                except Exception as exc:
+                    info_debug = f"aocc_err={exc}"
+            if not aocc_cusid and not browser_cusid and not ck_cusid and self.products_api is not None:
                 try:
                     info = self.products_api.get_login_info(ticket)
                     li_cusid = extract_cusid_from_login_info(info)
-                    if not li_cusid and isinstance(info, dict):
-                        ck_names = sorted({str(c.get("name") or "") for c in (cookies or []) if isinstance(c, dict)})
-                        info_debug = "ck_names=" + ",".join(ck_names[:16])
                 except Exception as exc:
-                    info_debug = f"li_err={exc}"
-            cusid = browser_cusid or ck_cusid or li_cusid
+                    if not info_debug:
+                        info_debug = f"li_err={exc}"
+            cusid = aocc_cusid or browser_cusid or ck_cusid or li_cusid
 
             for tok_try in range(2):
                 res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
@@ -271,8 +281,8 @@ class ApiRedeemBatchService:
                     self._token_cache[norm] = (tok, cusid)
                     extra = f" ({info_debug})" if info_debug else ""
                     self.logger.log(
-                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s br=%s ck=%s li=%s sub=%s%s)%s."
-                        % (norm, cusid or "-", browser_cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
+                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s aocc=%s br=%s ck=%s li=%s sub=%s%s)%s."
+                        % (norm, cusid or "-", aocc_cusid or "-", browser_cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
                     )
                     return tok, cusid, ""
                 last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
