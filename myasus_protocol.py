@@ -154,6 +154,7 @@ def seal(secret_b64, rsa_xml, app_name, kv, payload, base=BASES[0], path="", tok
             (caller_id + ":" + caller_pw).encode("iso-8859-1")).decode(),
         "X-AST-Crypto-Version": "2",
         "Content-Type": "application/json",
+        "User-Agent": "MyASUS/4.0.82.0",
     }
     if token:
         headers["Authorization"] = headers["Authorization"]
@@ -208,7 +209,7 @@ def cmd_probe(a):
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM  # noqa: F401
     kv = load_kv(a.kv)
     payload = {"SN": a.sn, "Model": a.model, "Project": "MyASUS"}
-    res = seal(kv["commonvalidate_secret"], kv["commonvalidate_rsa"], "CommonValidate",
+    res = seal(kv["commonvalidate_secret"], kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"], "CommonValidate",
                kv, payload, base=a.base, path=PATH_ACTIVITY, proxy=a.proxy)
     print("HTTP %s  %s" % (res["http"], res["url"]))
     if "json" not in res:

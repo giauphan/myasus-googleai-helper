@@ -119,17 +119,18 @@ def extract_kv_from_dll(dll_path: str) -> Dict[str, str]:
     common_validate_offs = [off for off, s in strs if s == "CommonValidate"]
     member_token_offs = [off for off, s in strs if s == "MemberToken"]
 
-    # RSA keys sit immediately after each label in the key table block
-    def _pick_rsa(anchor_offs: List[int]) -> str:
+    # RSA keys sit directly after CommonRedeem (used for both CommonValidate & CommonRedeem)
+    # and directly after MemberToken (use tight max_dist=96 so we never cross into GoProRedeem's key).
+    def _pick_rsa(anchor_offs: List[int], max_dist: int = 96) -> str:
         for off in anchor_offs:
-            rsa_xml = _find_nearest_after(strs, off, lambda s: s.startswith("<RSAKeyValue>") and len(s) >= 200, max_dist=512)
+            rsa_xml = _find_nearest_after(strs, off, lambda s: s.startswith("<RSAKeyValue>") and len(s) >= 200, max_dist=max_dist)
             if rsa_xml:
                 return rsa_xml
         return ""
 
-    commonvalidate_rsa = _pick_rsa(common_validate_offs)
-    commonredeem_rsa = _pick_rsa(common_redeem_offs) or commonvalidate_rsa
-    member_token_rsa = _pick_rsa(member_token_offs)
+    commonredeem_rsa = _pick_rsa(common_redeem_offs, max_dist=96)
+    commonvalidate_rsa = commonredeem_rsa or _pick_rsa(common_validate_offs, max_dist=96)
+    member_token_rsa = _pick_rsa(member_token_offs, max_dist=96)
 
     # AES secrets sit immediately before CommonRedeem / MemberToken in the endpoint block
     commonvalidate_secret = ""
