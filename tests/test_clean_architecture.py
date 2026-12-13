@@ -548,6 +548,99 @@ def test_relay_selective_routing_proxies_asus_and_recaptcha_only():
     assert relay._is_bypassed("edge.microsoft.com") is True
 
 
+def test_api_redeem_batch_service_claims_offer_and_caches_member_token():
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+
+    calls = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            calls.append(("probe", sn))
+            return {
+                "http": 200,
+                "json": {
+                    "Result": 1,
+                    "Events": [{"EventKey": "Gemini_AI_Pro", "RedeemState": 1}],
+                },
+            }
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            calls.append(("token", ticket))
+            return {"http": 200, "json": {"Token": "tok-abc-123"}}
+
+        def redeem_event(self, *, sn, model, cn, event_key, token, cusid="", email="", lang="zh-TW", proxy_url=""):
+            calls.append(("redeem", sn, token, cusid, event_key))
+            return {
+                "http": 200,
+                "json": {"Result": 1, "RedeemUrl": f"https://one.google.com/offer/{sn.lower()}"},
+            }
+
+    class FakeProductsApi:
+        def get_login_info(self, _ticket):
+            return {"Result": {"LoginInfo": {"Email": "owner@domain.example", "CusId": "CUS999"}}}
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            calls.append(("camoufox_login", email_addr))
+            return True, "logged_in"
+
+        def export_cookies(self):
+            return [{"name": "aticket", "value": "a" * 32, "domain": ".asus.com"}]
+
+        def close(self):
+            calls.append(("camoufox_close",))
+
+    class FakeState:
+        def __init__(self):
+            self.items = {
+                "SN1": {"status": "registered", "registered": True, "account": "owner@domain.example"},
+                "SN2": {"status": "registered", "registered": True, "account": "owner@domain.example"},
+            }
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def record_outcome(self, **kw):
+            self.items[kw["sn"]] = {"status": "redeemed", "link": kw["link"], "account": kw["account"]}
+            return self.items[kw["sn"]]
+
+        def save(self):
+            pass
+
+    links = []
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=FakeProductsApi(),
+        state_store=FakeState(),
+        account_store=type("A", (), {"accounts": {"owner@domain.example": {"password": "pw"}}, "sync_from_state_items": lambda self, _x: None})(),
+        offer_output=type("O", (), {"append_link": lambda self, _p, sub, link: (links.append((sub, link)), True)[-1]})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry("SN1", "GA403", "1111"), DeviceEntry("SN2", "GA403", "2222")]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="out.csv",
+        report_path="rep.csv",
+        eligible_subs={"GA403": "pro"},
+        device_delay=0,
+    )
+    assert rc == 0
+    assert links == [
+        ("pro", "https://one.google.com/offer/sn1"),
+        ("pro", "https://one.google.com/offer/sn2"),
+    ]
+    # /Member/Token + Camoufox login must run ONLY ONCE for both SNs of the same owner account!
+    assert [c[0] for c in calls].count("camoufox_login") == 1
+    assert [c[0] for c in calls].count("token") == 1
+    assert [c[0] for c in calls].count("redeem") == 2
+
+
+
 
 
 

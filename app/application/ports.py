@@ -239,6 +239,24 @@ class SsoTicketResolverPort(Protocol):
     def resolve_ticket(self, explicit_ticket: str = "") -> Tuple[str, str]: ...
 
 
+class RedeemApiPort(Protocol):
+    def probe_activity(self, *, sn: str, model: str, proxy_url: str = "") -> dict: ...
+    def exchange_member_token(self, *, ticket: str, proxy_url: str = "") -> dict: ...
+    def redeem_event(
+        self,
+        *,
+        sn: str,
+        model: str,
+        cn: str,
+        event_key: str,
+        token: str,
+        cusid: str = "",
+        email: str = "",
+        lang: str = "zh-TW",
+        proxy_url: str = "",
+    ) -> dict: ...
+
+
 class UserPromptPort(Protocol):
     def prompt(self, text: str) -> str: ...
     def print_line(self, text: str) -> None: ...

@@ -240,7 +240,7 @@ def cmd_redeem(a):
         "Project": "MyASUS", "Cusid": a.cusid, "Email": a.email,
         "Lang": a.lang, "CheckNumber": a.cn,
     }
-    res = seal(kv["commonvalidate_secret"], kv["commonvalidate_rsa"], "CommonRedeem",
+    res = seal(kv["commonvalidate_secret"], kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"], "CommonRedeem",
                kv, payload, base=a.base, path=PATH_REDEEM, token=a.token, proxy=a.proxy)
     print("HTTP %s" % res["http"])
     print(json.dumps(res.get("json", res.get("raw")), ensure_ascii=False, indent=2))

@@ -395,3 +395,16 @@ def extract_email_from_login_info(info: dict) -> str:
                 if "@" in val:
                     return val
     return ""
+
+
+def extract_cusid_from_login_info(info: dict) -> str:
+    """Extract ASUS Cusid/MemberId string from an odinapi LoginInfo response payload."""
+    res_obj = info.get("Result") if isinstance(info, dict) else None
+    if isinstance(res_obj, dict):
+        login_info = res_obj.get("LoginInfo") or res_obj
+        if isinstance(login_info, dict):
+            for key in ("CusId", "Cusid", "CUSID", "MemberId", "MemberID", "UID"):
+                val = str(login_info.get(key) or "").strip()
+                if val:
+                    return val
+    return ""

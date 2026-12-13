@@ -1,0 +1,428 @@
+# -*- coding: utf-8 -*-
+"""Headless API redeem use case: Camoufox web login (aticket) -> Member/Token -> Redemption/Event/Redeem."""
+
+import time
+from typing import Callable, Dict, List, Optional, Tuple
+
+from app.application.ports import (
+    AccountStorePort,
+    CoordinationPort,
+    LoggerPort,
+    OfferOutputPort,
+    OtpProviderPort,
+    ProductRegistrationBrowserPort,
+    ProductsApiPort,
+    ProxySessionPort,
+    RedeemApiPort,
+    ReportOutputPort,
+    StateStorePort,
+)
+from app.domain.models import DeviceEntry, DeviceStatus
+from app.domain.parsers import extract_google_offer_url
+from app.domain.policies import (
+    evaluate_device_eligibility,
+    extract_cusid_from_login_info,
+    is_placeholder_password,
+    normalize_email,
+    normalize_sn,
+    resolve_model_sub,
+)
+
+EVENT_PRO = "Gemini_AI_Pro"
+EVENT_PLUS = "Google_AI_Plus"
+
+
+def _find_offer_url(obj) -> str:
+    if isinstance(obj, str):
+        return extract_google_offer_url(obj)
+    if isinstance(obj, dict):
+        for v in obj.values():
+            hit = _find_offer_url(v)
+            if hit:
+                return hit
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            hit = _find_offer_url(item)
+            if hit:
+                return hit
+    return ""
+
+
+def _extract_member_token(obj) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    for key in ("Token", "token", "AccessToken", "access_token", "MemberToken"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    for nested_key in ("Data", "Result", "data", "result"):
+        sub = obj.get(nested_key)
+        if isinstance(sub, dict):
+            tok = _extract_member_token(sub)
+            if tok:
+                return tok
+    return ""
+
+
+def _extract_ticket_from_cookies(cookies) -> str:
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        dom = str(c.get("domain") or "").lower()
+        name = str(c.get("name") or "").strip().lower()
+        val = str(c.get("value") or "").strip()
+        if "asus.com" in dom and name in ("aticket", "asus_ticket", "a_ticket", "ticket") and len(val) == 32:
+            return val.lower()
+    return ""
+
+
+def _pick_google_ai_event(probe_json: dict) -> Tuple[str, int]:
+    """Return (event_key, redeem_state) if Gemini_AI_Pro or Google_AI_Plus is present."""
+    if not isinstance(probe_json, dict):
+        return "", 0
+    events = probe_json.get("Events") or []
+    for preferred in (EVENT_PRO, EVENT_PLUS):
+        for ev in events:
+            if isinstance(ev, dict) and str(ev.get("EventKey") or "") == preferred:
+                try:
+                    st = int(ev.get("RedeemState") or 0)
+                except (TypeError, ValueError):
+                    st = 0
+                return preferred, st
+    return "", 0
+
+
+class ApiRedeemBatchService:
+    """Claims Google AI Pro/Plus offers directly via MyASUS encrypted API using Camoufox web login cookies."""
+
+    def __init__(
+        self,
+        *,
+        api: RedeemApiPort,
+        products_api: Optional[ProductsApiPort],
+        state_store: StateStorePort,
+        account_store: AccountStorePort,
+        offer_output: OfferOutputPort,
+        report_output: ReportOutputPort,
+        browser_factory: Callable[[str, str], ProductRegistrationBrowserPort],
+        logger: LoggerPort,
+        otp_client: Optional[OtpProviderPort] = None,
+        otp_timeout_sec: float = 60.0,
+        otp_poll_interval_sec: float = 3.0,
+        default_password: str = "",
+        login_url: str = "https://account.asus.com/tw/product_reg.aspx",
+        proxy_controller: Optional[ProxySessionPort] = None,
+        coordinator: Optional[CoordinationPort] = None,
+        sleep_fn: Optional[Callable[[float], None]] = time.sleep,
+    ):
+        self.api = api
+        self.products_api = products_api
+        self.state_store = state_store
+        self.account_store = account_store
+        self.offer_output = offer_output
+        self.report_output = report_output
+        self.browser_factory = browser_factory
+        self.logger = logger
+        self.otp_client = otp_client
+        self.otp_timeout_sec = float(otp_timeout_sec or 60.0)
+        self.otp_poll_interval_sec = float(otp_poll_interval_sec or 3.0)
+        self.default_password = (default_password or "").strip()
+        self.login_url = login_url
+        self.proxy_controller = proxy_controller
+        self.coordinator = coordinator
+        self.sleep_fn = sleep_fn
+        # Per-run cache: email -> (member_token, cusid) so /Member/Token is only called once per account
+        self._token_cache: Dict[str, Tuple[str, str]] = {}
+        self._failed_accounts = set()
+
+    def _current_proxy_url(self) -> str:
+        if self.proxy_controller is not None and self.proxy_controller.active:
+            return self.proxy_controller.local_proxy_url
+        return ""
+
+    def _rotate_proxy(self, reason: str) -> str:
+        if self.proxy_controller is not None and self.proxy_controller.active:
+            self.proxy_controller.rotate(reason=reason, exclude_current=True)
+            return self.proxy_controller.local_proxy_url
+        return ""
+
+    def _resolve_password(self, email_addr: str) -> str:
+        norm = normalize_email(email_addr)
+        pw = (self.account_store.accounts.get(norm, {}).get("password") or "").strip()
+        if pw:
+            return pw
+        if not is_placeholder_password(self.default_password):
+            return self.default_password
+        return ""
+
+    def _acquire_member_token(self, email_addr: str, *, retries: int = 2) -> Tuple[str, str, str]:
+        """Log into ASUS SSO via Camoufox, grab aticket cookie, exchange /Member/Token. Returns (token, cusid, err)."""
+        norm = normalize_email(email_addr)
+        if norm in self._token_cache:
+            tok, cid = self._token_cache[norm]
+            return tok, cid, ""
+        if norm in self._failed_accounts:
+            return "", "", "account_skipped_in_session"
+        pw = self._resolve_password(norm)
+        if not pw:
+            self._failed_accounts.add(norm)
+            return "", "", "missing_password"
+
+        last_err = "unknown"
+        for attempt in range(max(1, int(retries))):
+            relay_url = self._current_proxy_url()
+            geo_country = (
+                self.proxy_controller.current_country
+                if (self.proxy_controller is not None and self.proxy_controller.active)
+                else ""
+            )
+            browser = self.browser_factory(relay_url, geo_country)
+            ticket = ""
+            try:
+                self.logger.log("[API-REDEEM] Dang nhap Camoufox lay cookie aticket cho '%s' (lan %d/%d)..." % (
+                    norm, attempt + 1, max(1, int(retries))))
+                ok_b, det_b = browser.login_account(
+                    norm,
+                    pw,
+                    login_url=self.login_url,
+                    otp_client=self.otp_client,
+                    otp_timeout_sec=self.otp_timeout_sec,
+                    otp_poll_interval=self.otp_poll_interval_sec,
+                )
+                if not ok_b:
+                    last_err = det_b or "camoufox_login_failed"
+                    if "ACCOUNT_UNVERIFIED" in last_err:
+                        if hasattr(self.account_store, "remove"):
+                            self.account_store.remove(norm)
+                        self._failed_accounts.add(norm)
+                        return "", "", last_err
+                    self._rotate_proxy(f"login_fail:{norm}")
+                    continue
+                cookies = browser.export_cookies()
+                ticket = _extract_ticket_from_cookies(cookies)
+            finally:
+                browser.close()
+
+            if not ticket:
+                last_err = "NO_ATICKET_COOKIE"
+                self._rotate_proxy(f"login_fail:{norm}")
+                continue
+
+            cusid = ""
+            if self.products_api is not None:
+                try:
+                    info = self.products_api.get_login_info(ticket)
+                    cusid = extract_cusid_from_login_info(info)
+                except Exception:
+                    cusid = ""
+
+            for tok_try in range(2):
+                res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
+                http_code = int(res.get("http") or 0)
+                if http_code == 429:
+                    self.logger.log("[API-REDEEM] /Member/Token bi HTTP 429 -> xoay proxy & thu lai...")
+                    self._rotate_proxy(f"rate_limit_429:{norm}")
+                    if self.sleep_fn:
+                        self.sleep_fn(2.0)
+                    continue
+                tok = _extract_member_token(res.get("json"))
+                if tok:
+                    self._token_cache[norm] = (tok, cusid)
+                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s)." % (norm, cusid or "-"))
+                    return tok, cusid, ""
+                last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
+                break
+
+        self._failed_accounts.add(norm)
+        return "", "", last_err
+
+    def run_batch(
+        self,
+        *,
+        devices: List[DeviceEntry],
+        all_devices: List[DeviceEntry],
+        output_path: str,
+        report_path: str,
+        eligible_subs: Dict[str, str],
+        probe_only: bool = False,
+        dry_run: bool = False,
+        limit: int = 0,
+        device_delay: float = 2.0,
+        wait_hours: float = 24.0,
+        only_wait24: bool = False,
+        only_retry: bool = False,
+        force_retry: bool = False,
+        skip_ineligible: bool = True,
+    ) -> int:
+        if self.coordinator is not None and self.coordinator.active:
+            scope = [normalize_sn(d.sn) for d in (devices or all_devices) if normalize_sn(d.sn)]
+            remote = self.coordinator.sync_state(self.state_store.items, only_sns=scope or None)
+            if remote:
+                self.state_store.items.update(remote)
+                self.state_store.save()
+            self.account_store.sync_from_state_items(self.state_store.items)
+
+        ok_count = 0
+        skip_count = 0
+        probed_eligible = 0
+        processed = 0
+
+        for idx, dev in enumerate(devices, 1):
+            if limit and limit > 0 and processed >= limit:
+                break
+            sn = normalize_sn(dev.sn)
+            sub_tier = resolve_model_sub(dev.model, eligible_subs, cached_sub=self.state_store.get(sn).get("sub") or "")
+            if skip_ineligible and eligible_subs and not sub_tier:
+                existing = self.state_store.get(sn)
+                if not existing or (existing.get("status") or "").lower() in ("", DeviceStatus.NEW):
+                    if not dry_run:
+                        rec_no = self.state_store.record_outcome(
+                            sn=sn, model=dev.model, cn=dev.cn, sub="", events=["NO_OFFER"],
+                            message="model not in eligible_models.json",
+                        )
+                        if self.coordinator is not None and self.coordinator.active and rec_no:
+                            self.coordinator.publish_device_outcome(sn, rec_no)
+                skip_count += 1
+                continue
+
+            should_run, why = evaluate_device_eligibility(
+                self.state_store.get(sn), dev.cn,
+                only_wait24=only_wait24, only_retry=only_retry, force_retry=force_retry,
+            )
+            if not should_run:
+                skip_count += 1
+                continue
+
+            owner = normalize_email(self.state_store.get(sn).get("account") or "")
+            if not probe_only and not owner:
+                self.logger.log("--- [%d/%d] SKIP SN=%s: chua co tai khoan so huu trong state (chay --add-products truoc) ---" % (
+                    idx, len(devices), sn))
+                skip_count += 1
+                continue
+
+            claimed = False
+            if self.coordinator is not None and self.coordinator.active and not dry_run:
+                if not self.coordinator.try_claim_device(sn):
+                    skip_count += 1
+                    continue
+                claimed = True
+
+            try:
+                if processed > 0 and device_delay > 0 and not dry_run and self.sleep_fn:
+                    self.sleep_fn(device_delay)
+                processed += 1
+
+                # Step 1: ActivityList probe (fast read-only check, retries once on 429 with rotated proxy)
+                probe_res = {}
+                for _p_try in range(2):
+                    probe_res = self.api.probe_activity(sn=sn, model=dev.model, proxy_url=self._current_proxy_url())
+                    if int(probe_res.get("http") or 0) == 429:
+                        self.logger.log("[API-REDEEM] ActivityList HTTP 429 cho SN=%s -> xoay proxy..." % sn)
+                        self._rotate_proxy(f"rate_limit_429:{sn}")
+                        continue
+                    break
+
+                probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
+                event_key, redeem_state = _pick_google_ai_event(probe_json)
+                res_code = probe_json.get("Result")
+                self.logger.log("=== [%d/%d] API-PROBE SN=%s MODEL=%s http=%s Result=%s event=%s state=%s ===" % (
+                    idx, len(devices), sn, dev.model, probe_res.get("http"), res_code, event_key or "-", redeem_state))
+
+                if probe_only:
+                    if event_key and redeem_state == 1:
+                        probed_eligible += 1
+                    continue
+
+                if int(probe_res.get("http") or 0) != 200 or not probe_json:
+                    continue
+
+                if not event_key or res_code in (11, 23):
+                    if not dry_run:
+                        rec_no = self.state_store.record_outcome(
+                            sn=sn, model=dev.model, cn=dev.cn, sub=sub_tier, events=["NO_OFFER"],
+                            message=f"ActivityList Result={res_code}", account=owner,
+                        )
+                        if self.coordinator is not None and self.coordinator.active and rec_no:
+                            self.coordinator.publish_device_outcome(sn, rec_no)
+                    continue
+
+                if redeem_state in (2, 3):
+                    self.logger.log("[API-REDEEM] SN=%s da doi/khoa (RedeemState=%d)." % (sn, redeem_state))
+                    continue
+
+                if dry_run:
+                    self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
+                    continue
+
+                # Step 2: Obtain / reuse Member/Token for owner account via Camoufox aticket
+                token, cusid, tok_err = self._acquire_member_token(owner)
+                if not token:
+                    self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s) -> bo qua SN=%s." % (
+                        owner, tok_err, sn))
+                    continue
+
+                # Step 3: Submit Redemption/Event/Redeem
+                eff_sub = "pro" if event_key == EVENT_PRO else "plus"
+                redeem_res = {}
+                for _r_try in range(2):
+                    redeem_res = self.api.redeem_event(
+                        sn=sn,
+                        model=dev.model,
+                        cn=dev.cn,
+                        event_key=event_key,
+                        token=token,
+                        cusid=cusid,
+                        email=owner,
+                        proxy_url=self._current_proxy_url(),
+                    )
+                    if int(redeem_res.get("http") or 0) == 429:
+                        self._rotate_proxy(f"rate_limit_429:{sn}")
+                        continue
+                    break
+
+                r_json = redeem_res.get("json")
+                link = _find_offer_url(r_json) or _find_offer_url(redeem_res.get("raw") or "")
+                raw_summary = str(r_json or redeem_res.get("raw") or "")[:240]
+                self.logger.log("[API-REDEEM] SN=%s http=%s link=%s resp=%s" % (
+                    sn, redeem_res.get("http"), link or "-", raw_summary))
+
+                events_out = []
+                if link:
+                    self.offer_output.append_link(output_path, eff_sub, link)
+                    events_out.append("REDEEMED")
+                    ok_count += 1
+                else:
+                    low_resp = raw_summary.lower()
+                    if "24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp):
+                        events_out.append("WAIT_24H")
+                    elif "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
+                        events_out.append("INVALID_CN")
+                    else:
+                        events_out.append("TRANSIENT_ERR")
+
+                rec_out = self.state_store.record_outcome(
+                    sn=sn,
+                    model=dev.model,
+                    cn=dev.cn,
+                    sub=eff_sub,
+                    events=events_out,
+                    link=link,
+                    wait_hours=wait_hours,
+                    message=raw_summary,
+                    account=owner,
+                )
+                if self.coordinator is not None and self.coordinator.active and rec_out:
+                    self.coordinator.publish_device_outcome(sn, rec_out)
+                if report_path:
+                    self.report_output.write_report(
+                        report_path, self.state_store.items, devices=all_devices, eligible_subs=eligible_subs
+                    )
+            finally:
+                if claimed and self.coordinator is not None:
+                    self.coordinator.release_device(sn)
+
+        if probe_only:
+            self.logger.log("[API-PROBE DONE] probed=%d eligible=%d skipped=%d" % (processed, probed_eligible, skip_count))
+            return 0
+        self.logger.log("[API-REDEEM DONE] claimed=%d processed=%d skipped=%d" % (ok_count, processed, skip_count))
+        return 0 if ok_count > 0 else 1
