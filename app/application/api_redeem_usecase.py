@@ -21,6 +21,8 @@ from app.domain.models import DeviceEntry, DeviceStatus
 from app.domain.parsers import extract_google_offer_url
 from app.domain.policies import (
     evaluate_device_eligibility,
+    extract_cusid_from_cookies,
+    extract_cusid_from_jwt,
     extract_cusid_from_login_info,
     is_placeholder_password,
     normalize_email,
@@ -76,10 +78,10 @@ def _extract_ticket_from_cookies(cookies) -> str:
     return ""
 
 
-def _pick_google_ai_event(probe_json: dict) -> Tuple[str, int]:
-    """Return (event_key, redeem_state) if Gemini_AI_Pro or Google_AI_Plus is present."""
+def _pick_google_ai_event_detail(probe_json: dict) -> Tuple[str, int, str]:
+    """Return (event_key, redeem_state, request_time) if Gemini_AI_Pro or Google_AI_Plus is present."""
     if not isinstance(probe_json, dict):
-        return "", 0
+        return "", 0, ""
     events = probe_json.get("Events") or []
     for preferred in (EVENT_PRO, EVENT_PLUS):
         for ev in events:
@@ -88,8 +90,15 @@ def _pick_google_ai_event(probe_json: dict) -> Tuple[str, int]:
                     st = int(ev.get("RedeemState") or 0)
                 except (TypeError, ValueError):
                     st = 0
-                return preferred, st
-    return "", 0
+                req_time = str(ev.get("RequestTime") or "").strip()
+                return preferred, st, req_time
+    return "", 0, ""
+
+
+def _pick_google_ai_event(probe_json: dict) -> Tuple[str, int]:
+    """Return (event_key, redeem_state) if Gemini_AI_Pro or Google_AI_Plus is present."""
+    ev, st, _req = _pick_google_ai_event_detail(probe_json)
+    return ev, st
 
 
 class ApiRedeemBatchService:
@@ -208,12 +217,16 @@ class ApiRedeemBatchService:
                 self._rotate_proxy(f"login_fail:{norm}")
                 continue
 
-            cusid = ""
-            if self.products_api is not None:
+            cusid = extract_cusid_from_cookies(cookies)
+            info_debug = ""
+            if not cusid and self.products_api is not None:
                 try:
                     info = self.products_api.get_login_info(ticket)
                     cusid = extract_cusid_from_login_info(info)
-                except Exception:
+                    if not cusid and isinstance(info, dict):
+                        info_debug = str(info)[:180]
+                except Exception as exc:
+                    info_debug = f"LoginInfo_err={exc}"
                     cusid = ""
 
             for tok_try in range(2):
@@ -227,11 +240,18 @@ class ApiRedeemBatchService:
                     continue
                 tok = _extract_member_token(res.get("json"))
                 if tok:
+                    if not cusid:
+                        cusid = extract_cusid_from_jwt(tok)
                     self._token_cache[norm] = (tok, cusid)
-                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s)." % (norm, cusid or "-"))
+                    extra = f" ({info_debug})" if (not cusid and info_debug) else ""
+                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s)%s." % (
+                        norm, cusid or "-", extra))
                     return tok, cusid, ""
                 last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
-                break
+                # Camoufox login + aticket already succeeded; a non-429 /Member/Token error
+                # (e.g. HTTP 400 payload/ticket rejection) will not be fixed by repeating OTP login.
+                self._failed_accounts.add(norm)
+                return "", "", last_err
 
         self._failed_accounts.add(norm)
         return "", "", last_err
@@ -323,7 +343,7 @@ class ApiRedeemBatchService:
                     break
 
                 probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
-                event_key, redeem_state = _pick_google_ai_event(probe_json)
+                event_key, redeem_state, req_time = _pick_google_ai_event_detail(probe_json)
                 res_code = probe_json.get("Result")
                 self.logger.log("=== [%d/%d] API-PROBE SN=%s MODEL=%s http=%s Result=%s event=%s state=%s ===" % (
                     idx, len(devices), sn, dev.model, probe_res.get("http"), res_code, event_key or "-", redeem_state))
@@ -346,8 +366,28 @@ class ApiRedeemBatchService:
                             self.coordinator.publish_device_outcome(sn, rec_no)
                     continue
 
-                if redeem_state in (2, 3):
-                    self.logger.log("[API-REDEEM] SN=%s da doi/khoa (RedeemState=%d)." % (sn, redeem_state))
+                if redeem_state != 1:
+                    req_part = f" RequestTime={req_time}" if req_time else ""
+                    self.logger.log("[API-REDEEM] SN=%s khong the doi (RedeemState=%d%s, chi doi khi state=1)." % (
+                        sn, redeem_state, req_part))
+                    if redeem_state in (2, 3, 4) and not dry_run:
+                        existing_st = (self.state_store.get(sn).get("status") or "").lower()
+                        if existing_st != DeviceStatus.REDEEMED:
+                            eff_sub_no = (
+                                "pro" if event_key == EVENT_PRO
+                                else ("plus" if event_key == EVENT_PLUS else sub_tier)
+                            )
+                            rec_done = self.state_store.record_outcome(
+                                sn=sn,
+                                model=dev.model,
+                                cn=dev.cn,
+                                sub=eff_sub_no,
+                                events=["NO_OFFER"],
+                                message=f"ActivityList RedeemState={redeem_state}{req_part}",
+                                account=owner,
+                            )
+                            if self.coordinator is not None and self.coordinator.active and rec_done:
+                                self.coordinator.publish_device_outcome(sn, rec_done)
                     continue
 
                 if dry_run:

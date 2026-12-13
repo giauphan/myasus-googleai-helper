@@ -158,7 +158,7 @@ def seal(secret_b64, rsa_xml, app_name, kv, payload, base=BASES[0], path="", tok
     }
     if token:
         headers["Authorization"] = headers["Authorization"]
-        headers["Token"] = token
+        headers["token"] = token
     proxies = {"http": proxy, "https": proxy} if proxy else None
     url = base.rstrip("/") + path
     r = requests.post(url, json=body, headers=headers, proxies=proxies, timeout=timeout)
@@ -226,7 +226,7 @@ def cmd_token(a):
     if "member_token_secret" not in kv:
         print("kv_extract.json 缺少 member_token_secret / member_token_rsa")
         return 2
-    payload = {"Ticket": a.ticket}
+    payload = {"ticket": a.ticket, "project": "MyASUS"}
     res = seal(kv["member_token_secret"], kv["member_token_rsa"], "MemberToken",
                kv, payload, base=a.base, path=PATH_TOKEN, proxy=a.proxy)
     print("HTTP %s" % res["http"])
@@ -235,11 +235,13 @@ def cmd_token(a):
 
 
 def cmd_redeem(a):
+    import hashlib
     kv = load_kv(a.kv)
+    tpm_hex = hashlib.sha256((a.sn or "MyASUS").encode("utf-8")).hexdigest()[:40].upper()
     payload = {
-        "SN": a.sn, "TPM": "", "EventKey": a.event, "Model": a.model,
+        "SN": a.sn, "TPM": tpm_hex, "EventKey": a.event, "Model": a.model,
         "Project": "MyASUS", "Cusid": a.cusid, "Email": a.email,
-        "Lang": a.lang, "CheckNumber": a.cn,
+        "Lang": a.lang, "Reserved": "", "CheckNumber": a.cn,
     }
     res = seal(kv["commonvalidate_secret"], kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"], "CommonRedeem",
                kv, payload, base=a.base, path=PATH_REDEEM, token=a.token, proxy=a.proxy)
@@ -287,7 +289,7 @@ def main():
     ap.add_argument("--event", default=EVENT_PRO)
     ap.add_argument("--cusid", default="")
     ap.add_argument("--email", default="")
-    ap.add_argument("--lang", default="zh-TW")
+    ap.add_argument("--lang", default="en")
     a = ap.parse_args()
 
     if a.cmd in ("probe", "redeem") and not a.sn:

@@ -640,6 +640,176 @@ def test_api_redeem_batch_service_claims_offer_and_caches_member_token():
     assert [c[0] for c in calls].count("redeem") == 2
 
 
+def test_myasus_api_client_uses_exact_dto_schema_for_member_token_and_redeem(monkeypatch):
+    import myasus_protocol
+    from app.infrastructure.myasus_api_client import MyAsusRedeemApiClient
+
+    captured = []
+
+    def fake_seal(secret, rsa_xml, action, kv, payload, **kw):
+        captured.append((action, dict(payload), kw.get("path")))
+        return {"http": 200, "json": {"token": "tok-1"}}
+
+    monkeypatch.setattr(myasus_protocol, "seal", fake_seal)
+    client = MyAsusRedeemApiClient()
+    client._kv_cache = {
+        "commonvalidate_secret": "s1",
+        "commonvalidate_rsa": "rsa-old",
+        "commonredeem_rsa": "rsa-new",
+        "member_token_secret": "s2",
+        "member_token_rsa": "rsa-tok",
+    }
+
+    client.exchange_member_token(ticket="a" * 32)
+    client.redeem_event(
+        sn="SN1",
+        model="GA403",
+        cn="ABCD",
+        event_key="Gemini_AI_Pro",
+        token="tok-1",
+        cusid="CUS1",
+        email="owner@domain.example",
+    )
+
+    assert captured[0][0] == "MemberToken"
+    assert captured[0][1] == {"ticket": "a" * 32, "project": "MyASUS"}
+    assert captured[1][0] == "CommonRedeem"
+    assert captured[1][1]["Reserved"] == ""
+    assert captured[1][1]["CheckNumber"] == "ABCD"
+    assert captured[1][1]["Lang"] == "en"
+    assert len(captured[1][1]["TPM"]) == 40
+    assert captured[1][1]["TPM"] == captured[1][1]["TPM"].upper()
+
+
+def test_extract_cusid_from_login_info_jwt_and_cookies():
+    import base64
+    import json
+    from app.domain.policies import (
+        extract_cusid_from_cookies,
+        extract_cusid_from_jwt,
+        extract_cusid_from_login_info,
+    )
+
+    assert extract_cusid_from_login_info({"Result": {"LoginInfo": {"CusID": "CUS-777"}}}) == "CUS-777"
+    assert extract_cusid_from_login_info({"data": {"user": {"cus_id": "CUS-888"}}}) == "CUS-888"
+
+    payload_b64 = base64.urlsafe_b64encode(json.dumps({"CusID": "JWT-999"}).encode()).decode().rstrip("=")
+    assert extract_cusid_from_jwt(f"hdr.{payload_b64}.sig") == "JWT-999"
+
+    assert extract_cusid_from_cookies([
+        {"domain": ".asus.com", "name": "SSOAuth", "value": "foo=1&CusID=CK-123&bar=2"}
+    ]) == "CK-123"
+
+
+def test_api_redeem_skips_state4_and_does_not_repeat_camoufox_on_member_token_400():
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+
+    calls = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            st = 4 if sn == "SN_STATE4" else 1
+            ev = {"EventKey": "Google_AI_Plus", "RedeemState": st}
+            if st == 4:
+                ev["RequestTime"] = "2026-12-04T17:54:11Z"
+            return {"http": 200, "json": {"Result": 1, "Events": [ev]}}
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            calls.append(("token", ticket))
+            return {"http": 400, "json": {"expires_in": 0, "result": 11, "token": ""}}
+
+        def redeem_event(self, **_kw):
+            calls.append(("redeem",))
+            return {"http": 200, "json": {}}
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            calls.append(("camoufox_login", email_addr))
+            return True, "logged_in"
+
+        def export_cookies(self):
+            return [{"name": "aticket", "value": "b" * 32, "domain": ".asus.com"}]
+
+        def close(self):
+            pass
+
+    recorded = []
+    published = []
+
+    class FakeCoord:
+        active = True
+
+        def sync_state(self, _items, only_sns=None):
+            return {}
+
+        def try_claim_device(self, _sn):
+            return True
+
+        def release_device(self, _sn):
+            pass
+
+        def publish_device_outcome(self, sn, rec):
+            published.append((sn, rec))
+
+    class FakeState:
+        def __init__(self):
+            self.items = {
+                "SN_STATE4": {"status": "registered", "registered": True, "account": "u1@domain.example"},
+                "SN_STATE1": {"status": "registered", "registered": True, "account": "u2@domain.example"},
+            }
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def record_outcome(self, **kw):
+            rec = {"status": "no_offer", "events": kw["events"], "message": kw["message"], "account": kw["account"]}
+            recorded.append((kw["sn"], rec))
+            self.items[kw["sn"]] = rec
+            return rec
+
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {"u1@domain.example": {"password": "pw"}, "u2@domain.example": {"password": "pw"}},
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        coordinator=FakeCoord(),
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry("SN_STATE4", "M1405YA", "1111"), DeviceEntry("SN_STATE1", "GA403UI", "2222")]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="out.csv",
+        report_path="rep.csv",
+        eligible_subs={"M1405YA": "plus", "GA403UI": "pro"},
+        device_delay=0,
+    )
+    assert rc == 1
+    # SN_STATE4 must never trigger Camoufox; SN_STATE1 must trigger Camoufox ONLY ONCE (not twice on HTTP 400).
+    assert calls == [
+        ("camoufox_login", "u2@domain.example"),
+        ("token", "b" * 32),
+    ]
+    # SN_STATE4 must be cached locally and published to Redis so other VMs skip it.
+    assert len(recorded) == 1 and recorded[0][0] == "SN_STATE4"
+    assert recorded[0][1]["events"] == ["NO_OFFER"]
+    assert "RedeemState=4" in recorded[0][1]["message"]
+    assert "RequestTime=2026-12-04T17:54:11Z" in recorded[0][1]["message"]
+    assert len(published) == 1 and published[0][0] == "SN_STATE4"
+
+
+
 
 
 

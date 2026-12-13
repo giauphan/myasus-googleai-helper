@@ -398,13 +398,76 @@ def extract_email_from_login_info(info: dict) -> str:
 
 
 def extract_cusid_from_login_info(info: dict) -> str:
-    """Extract ASUS Cusid/MemberId string from an odinapi LoginInfo response payload."""
-    res_obj = info.get("Result") if isinstance(info, dict) else None
-    if isinstance(res_obj, dict):
-        login_info = res_obj.get("LoginInfo") or res_obj
-        if isinstance(login_info, dict):
-            for key in ("CusId", "Cusid", "CUSID", "MemberId", "MemberID", "UID"):
-                val = str(login_info.get(key) or "").strip()
-                if val:
-                    return val
+    """Extract ASUS CusID/MemberId string from an odinapi LoginInfo response payload (case-insensitive, recursive)."""
+    target_keys = ("cusid", "cus_id", "memberid", "member_id", "userid", "uid")
+
+    def _walk(obj):
+        if isinstance(obj, dict):
+            lower_map = {str(k).lower(): v for k, v in obj.items()}
+            for tk in target_keys:
+                val = lower_map.get(tk)
+                if val is not None and not isinstance(val, (dict, list)):
+                    s = str(val).strip()
+                    if s and s.lower() not in ("none", "null", "0"):
+                        return s
+            for v in obj.values():
+                hit = _walk(v)
+                if hit:
+                    return hit
+        elif isinstance(obj, list):
+            for item in obj:
+                hit = _walk(item)
+                if hit:
+                    return hit
+        return ""
+
+    return _walk(info)
+
+
+def extract_cusid_from_jwt(token: str) -> str:
+    """Best-effort extraction of CusID/MemberId from a JWT token payload if /Member/Token returns a JWT."""
+    import base64
+    import json
+
+    raw = (token or "").strip()
+    parts = raw.split(".")
+    if len(parts) < 2:
+        return ""
+    seg = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
+    except Exception:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    hit = extract_cusid_from_login_info(payload)
+    if hit:
+        return hit
+    sub = str(payload.get("sub") or "").strip()
+    if sub and "@" not in sub:
+        return sub
+    return ""
+
+
+def extract_cusid_from_cookies(cookies) -> str:
+    """Best-effort extraction of ASUS CusID from exported browser cookies."""
+    import urllib.parse
+
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        dom = str(c.get("domain") or "").lower()
+        if "asus.com" not in dom:
+            continue
+        name = str(c.get("name") or "").strip().lower()
+        val = str(c.get("value") or "").strip()
+        if not val:
+            continue
+        if name in ("cusid", "cus_id", "asus_cusid", "memberid", "member_id"):
+            return val
+        if "cusid=" in val.lower():
+            parsed = urllib.parse.parse_qs(val, keep_blank_values=False)
+            for k, vs in parsed.items():
+                if k.lower() in ("cusid", "cus_id") and vs and vs[0].strip():
+                    return vs[0].strip()
     return ""

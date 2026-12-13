@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Direct MyASUS Redemption API adapter (X-AST-Crypto-Version: 2) using KVBox + RSA-OAEP + AES-GCM."""
 
+import hashlib
 import os
 import re
 from typing import Any, Dict, List, Optional
@@ -89,9 +90,10 @@ class MyAsusRedeemApiClient:
     def probe_activity(self, *, sn: str, model: str, proxy_url: str = "") -> dict:
         kv = self._get_kv()
         payload = {"SN": sn, "Model": model, "Project": "MyASUS"}
+        rsa_xml = kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"]
         return myasus_protocol.seal(
             kv["commonvalidate_secret"],
-            kv["commonvalidate_rsa"],
+            rsa_xml,
             "CommonValidate",
             kv,
             payload,
@@ -103,7 +105,7 @@ class MyAsusRedeemApiClient:
 
     def exchange_member_token(self, *, ticket: str, proxy_url: str = "") -> dict:
         kv = self._get_kv()
-        payload = {"Ticket": ticket}
+        payload = {"ticket": ticket, "project": "MyASUS"}
         return myasus_protocol.seal(
             kv["member_token_secret"],
             kv["member_token_rsa"],
@@ -126,19 +128,22 @@ class MyAsusRedeemApiClient:
         token: str,
         cusid: str = "",
         email: str = "",
-        lang: str = "zh-TW",
+        lang: str = "en",
+        tpm: str = "",
         proxy_url: str = "",
     ) -> dict:
         kv = self._get_kv()
+        tpm_hex = (tpm or "").strip() or hashlib.sha256((sn or "MyASUS").encode("utf-8")).hexdigest()[:40].upper()
         payload = {
             "SN": sn,
-            "TPM": "",
+            "TPM": tpm_hex,
             "EventKey": event_key,
             "Model": model,
             "Project": "MyASUS",
             "Cusid": cusid,
             "Email": email,
-            "Lang": lang,
+            "Lang": lang or "en",
+            "Reserved": "",
             "CheckNumber": cn,
         }
         rsa_xml = kv.get("commonredeem_rsa") or kv["commonvalidate_rsa"]
