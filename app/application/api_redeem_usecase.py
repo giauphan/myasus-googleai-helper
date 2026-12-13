@@ -209,6 +209,13 @@ class ApiRedeemBatchService:
                     continue
                 cookies = browser.export_cookies()
                 ticket = _extract_ticket_from_cookies(cookies)
+                ext_cusid_fn = getattr(browser, "extract_cusid", None)
+                browser_cusid = ""
+                if ticket and callable(ext_cusid_fn):
+                    try:
+                        browser_cusid = str(ext_cusid_fn() or "").strip()
+                    except Exception:
+                        browser_cusid = ""
             finally:
                 browser.close()
 
@@ -220,15 +227,16 @@ class ApiRedeemBatchService:
             ck_cusid = extract_cusid_from_cookies(cookies)
             li_cusid = ""
             info_debug = ""
-            if self.products_api is not None:
+            if not browser_cusid and not ck_cusid and self.products_api is not None:
                 try:
                     info = self.products_api.get_login_info(ticket)
                     li_cusid = extract_cusid_from_login_info(info)
                     if not li_cusid and isinstance(info, dict):
-                        info_debug = "li_raw=" + str(info)[:200]
+                        ck_names = sorted({str(c.get("name") or "") for c in (cookies or []) if isinstance(c, dict)})
+                        info_debug = "ck_names=" + ",".join(ck_names[:16])
                 except Exception as exc:
                     info_debug = f"li_err={exc}"
-            cusid = ck_cusid or li_cusid
+            cusid = browser_cusid or ck_cusid or li_cusid
 
             for tok_try in range(2):
                 res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
@@ -263,8 +271,8 @@ class ApiRedeemBatchService:
                     self._token_cache[norm] = (tok, cusid)
                     extra = f" ({info_debug})" if info_debug else ""
                     self.logger.log(
-                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s ck=%s li=%s sub=%s%s)%s."
-                        % (norm, cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
+                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s br=%s ck=%s li=%s sub=%s%s)%s."
+                        % (norm, cusid or "-", browser_cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
                     )
                     return tok, cusid, ""
                 last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"

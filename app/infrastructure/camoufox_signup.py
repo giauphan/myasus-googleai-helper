@@ -228,6 +228,55 @@ class CamoufoxAsusAccountDriver:
                 out.append(dict(c))
         return out
 
+    def extract_cusid(self) -> str:
+        """Extract the real 36-char ASUS CUSID UUID from the logged-in account.asus.com browser session."""
+        page = self._page
+        if page is None:
+            return ""
+        try:
+            val = page.evaluate(
+                """async () => {
+                  const uuidRe = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/;
+                  const nearCusid = (txt) => {
+                    if (!txt) return '';
+                    const m = txt.match(/(?:cus_?id|member_?id|user_?id)[^0-9a-fA-F]{0,20}([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/i);
+                    return m ? m[1].toUpperCase() : '';
+                  };
+                  const scanStore = (st) => {
+                    try {
+                      for (let i = 0; i < st.length; i++) {
+                        const k = st.key(i) || '';
+                        const v = st.getItem(k) || '';
+                        if (/cus_?id|member_?id/i.test(k)) {
+                          const m = v.match(uuidRe);
+                          if (m) return m[0].toUpperCase();
+                        }
+                        const hit = nearCusid(v);
+                        if (hit) return hit;
+                      }
+                    } catch (_) {}
+                    return '';
+                  };
+                  let found = scanStore(window.localStorage) || scanStore(window.sessionStorage);
+                  if (found) return found;
+                  found = nearCusid(document.cookie || '') || nearCusid(document.documentElement ? document.documentElement.innerHTML : '');
+                  if (found) return found;
+                  for (const path of ['/info.aspx', '/overview.aspx', '/vn/info.aspx', '/vn/overview.aspx']) {
+                    try {
+                      const resp = await fetch(path, { credentials: 'include' });
+                      if (!resp.ok) continue;
+                      const html = await resp.text();
+                      found = nearCusid(html);
+                      if (found) return found;
+                    } catch (_) {}
+                  }
+                  return '';
+                }"""
+            )
+            return str(val or "").strip().upper()
+        except Exception:
+            return ""
+
     def logout_current_account(self) -> Tuple[bool, str]:
         if not self.is_running():
             return True, ""
