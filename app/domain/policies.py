@@ -450,10 +450,11 @@ def extract_cusid_from_jwt(token: str) -> str:
 
 
 def extract_cusid_from_cookies(cookies) -> str:
-    """Best-effort extraction of ASUS CusID from exported browser cookies (including account.asus.com `mid`)."""
+    """Best-effort extraction of ASUS CusID (non-email, non-masked) from exported browser cookies."""
     import urllib.parse
 
-    priority_names = ("cusid", "cus_id", "asus_cusid", "mid", "memberid", "member_id")
+    uuid_re = re.compile(r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+    priority_names = ("cusid", "cus_id", "asus_cusid", "memberid", "member_id")
     found = {}
     for c in cookies or []:
         if not isinstance(c, dict):
@@ -465,15 +466,21 @@ def extract_cusid_from_cookies(cookies) -> str:
         val = urllib.parse.unquote(str(c.get("value") or "").strip()).strip()
         if not val:
             continue
-        if name in priority_names and name not in found:
+        if name in priority_names and name not in found and "@" not in val and "*" not in val:
             found[name] = val
         elif "cusid=" in val.lower() and "cusid" not in found:
             parsed = urllib.parse.parse_qs(val, keep_blank_values=False)
             for k, vs in parsed.items():
                 if k.lower() in ("cusid", "cus_id") and vs and vs[0].strip():
-                    found["cusid"] = vs[0].strip()
-                    break
+                    cand = vs[0].strip()
+                    if "@" not in cand and "*" not in cand:
+                        found["cusid"] = cand
+                        break
+        elif "uuid_fallback" not in found and name not in ("aticket", "aticket2", "asp.net_sessionid"):
+            m = uuid_re.search(val)
+            if m:
+                found["uuid_fallback"] = m.group(1).upper()
     for pname in priority_names:
         if found.get(pname):
             return found[pname]
-    return ""
+    return found.get("uuid_fallback", "")

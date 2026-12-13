@@ -233,9 +233,39 @@ class CamoufoxAsusAccountDriver:
         page = self._page
         if page is None:
             return ""
+        uuid_re = re.compile(r"\b([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+        near_re = re.compile(
+            r"(?:cus_?id|member_?id|user_?id)[^0-9a-fA-F]{0,24}([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})",
+            re.I,
+        )
+        captured = {"cusid": "", "xhr_urls": []}
+
+        def _on_profile_resp(resp):
+            if captured["cusid"]:
+                return
+            try:
+                u = (resp.url or "")
+                low_u = u.lower()
+                if "asus.com" not in low_u:
+                    return
+                if any(ext in low_u for ext in (".js", ".css", ".png", ".jpg", ".svg", ".woff", ".ico")):
+                    return
+                ct = (resp.headers or {}).get("content-type", "").lower()
+                if "json" not in ct and "xml" not in ct and "text/plain" not in ct and "/api/" not in low_u:
+                    return
+                if len(captured["xhr_urls"]) < 12:
+                    captured["xhr_urls"].append(u.split("?")[0])
+                txt = resp.text()
+                m = near_re.search(txt or "")
+                if m:
+                    captured["cusid"] = m.group(1).upper()
+            except Exception:
+                pass
+
         try:
+            # 1. Quick scan of current page storage/DOM first
             val = page.evaluate(
-                """async () => {
+                """() => {
                   const uuidRe = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/;
                   const nearCusid = (txt) => {
                     if (!txt) return '';
@@ -257,23 +287,38 @@ class CamoufoxAsusAccountDriver:
                     } catch (_) {}
                     return '';
                   };
-                  let found = scanStore(window.localStorage) || scanStore(window.sessionStorage);
-                  if (found) return found;
-                  found = nearCusid(document.cookie || '') || nearCusid(document.documentElement ? document.documentElement.innerHTML : '');
-                  if (found) return found;
-                  for (const path of ['/info.aspx', '/overview.aspx', '/vn/info.aspx', '/vn/overview.aspx']) {
-                    try {
-                      const resp = await fetch(path, { credentials: 'include' });
-                      if (!resp.ok) continue;
-                      const html = await resp.text();
-                      found = nearCusid(html);
-                      if (found) return found;
-                    } catch (_) {}
-                  }
-                  return '';
+                  return scanStore(window.localStorage)
+                    || scanStore(window.sessionStorage)
+                    || nearCusid(document.cookie || '')
+                    || nearCusid(document.documentElement ? document.documentElement.innerHTML : '');
                 }"""
             )
-            return str(val or "").strip().upper()
+            if val:
+                return str(val).strip().upper()
+
+            # 2. Navigate to info.aspx while intercepting JSON XHR responses from account.asus.com
+            page.on("response", _on_profile_resp)
+            try:
+                try:
+                    page.goto("https://account.asus.com/info.aspx", wait_until="domcontentloaded", timeout=15000)
+                except Exception:
+                    pass
+                end_t = time.time() + 6.0
+                while time.time() < end_t and not captured["cusid"]:
+                    time.sleep(0.3)
+                if not captured["cusid"]:
+                    html = page.content() or ""
+                    m = near_re.search(html) or uuid_re.search("")
+                    if m:
+                        captured["cusid"] = m.group(1).upper()
+            finally:
+                try:
+                    page.remove_listener("response", _on_profile_resp)
+                except Exception:
+                    pass
+            if not captured["cusid"] and captured["xhr_urls"]:
+                self._log("[CAMOUFOX] extract_cusid miss; info.aspx XHRs=" + ",".join(captured["xhr_urls"][:8]))
+            return captured["cusid"]
         except Exception:
             return ""
 

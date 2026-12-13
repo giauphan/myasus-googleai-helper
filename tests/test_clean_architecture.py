@@ -699,8 +699,12 @@ def test_extract_cusid_from_login_info_jwt_and_cookies():
     assert extract_cusid_from_cookies([
         {"domain": ".asus.com", "name": "SSOAuth", "value": "foo=1&CusID=CK-123&bar=2"}
     ]) == "CK-123"
+    # Masked email in `mid` cookie must NOT be treated as a CusID
     assert extract_cusid_from_cookies([
-        {"domain": "account.asus.com", "name": "mid", "value": "14B7B500-1111-2222-3333-444455556666"}
+        {"domain": "account.asus.com", "name": "mid", "value": "asu*************@domain.example"}
+    ]) == ""
+    assert extract_cusid_from_cookies([
+        {"domain": "account.asus.com", "name": "eid", "value": "14B7B500-1111-2222-3333-444455556666"}
     ]) == "14B7B500-1111-2222-3333-444455556666"
 
 
