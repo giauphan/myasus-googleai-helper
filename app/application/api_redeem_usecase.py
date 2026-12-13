@@ -324,191 +324,224 @@ class ApiRedeemBatchService:
         skip_count = 0
         probed_eligible = 0
         processed = 0
+        deferred_devices: List[DeviceEntry] = []
 
-        for idx, dev in enumerate(devices, 1):
-            if limit and limit > 0 and processed >= limit:
-                break
-            sn = normalize_sn(dev.sn)
-            sub_tier = resolve_model_sub(dev.model, eligible_subs, cached_sub=self.state_store.get(sn).get("sub") or "")
-            if skip_ineligible and eligible_subs and not sub_tier:
-                existing = self.state_store.get(sn)
-                if not existing or (existing.get("status") or "").lower() in ("", DeviceStatus.NEW):
-                    if not dry_run:
-                        rec_no = self.state_store.record_outcome(
-                            sn=sn, model=dev.model, cn=dev.cn, sub="", events=["NO_OFFER"],
-                            message="model not in eligible_models.json",
-                        )
-                        if self.coordinator is not None and self.coordinator.active and rec_no:
-                            self.coordinator.publish_device_outcome(sn, rec_no)
-                skip_count += 1
+        for pass_num in (1, 2):
+            batch_devices = devices if pass_num == 1 else deferred_devices
+            if not batch_devices:
                 continue
-
-            should_run, why = evaluate_device_eligibility(
-                self.state_store.get(sn), dev.cn,
-                only_wait24=only_wait24, only_retry=only_retry, force_retry=force_retry,
-            )
-            if not should_run:
-                skip_count += 1
-                continue
-
-            owner = normalize_email(self.state_store.get(sn).get("account") or "")
-            if not probe_only and not owner:
-                self.logger.log("--- [%d/%d] SKIP SN=%s: chua co tai khoan so huu trong state (chay --add-products truoc) ---" % (
-                    idx, len(devices), sn))
-                skip_count += 1
-                continue
-
-            claimed = False
-            if self.coordinator is not None and self.coordinator.active and not dry_run:
-                if not self.coordinator.try_claim_device(sn):
+            if pass_num == 2:
+                self.logger.log("[API-REDEEM] Thu lai %d thiet bi bi hoan do trung tai khoan voi VM khac..." % len(batch_devices))
+            for idx, dev in enumerate(batch_devices, 1):
+                if limit and limit > 0 and processed >= limit:
+                    break
+                sn = normalize_sn(dev.sn)
+                sub_tier = resolve_model_sub(dev.model, eligible_subs, cached_sub=self.state_store.get(sn).get("sub") or "")
+                if skip_ineligible and eligible_subs and not sub_tier:
+                    existing = self.state_store.get(sn)
+                    if not existing or (existing.get("status") or "").lower() in ("", DeviceStatus.NEW):
+                        if not dry_run:
+                            rec_no = self.state_store.record_outcome(
+                                sn=sn, model=dev.model, cn=dev.cn, sub="", events=["NO_OFFER"],
+                                message="model not in eligible_models.json",
+                            )
+                            if self.coordinator is not None and self.coordinator.active and rec_no:
+                                self.coordinator.publish_device_outcome(sn, rec_no)
                     skip_count += 1
                     continue
-                claimed = True
 
-            try:
-                if processed > 0 and device_delay > 0 and not dry_run and self.sleep_fn:
-                    self.sleep_fn(device_delay)
-                processed += 1
+                should_run, why = evaluate_device_eligibility(
+                    self.state_store.get(sn), dev.cn,
+                    only_wait24=only_wait24, only_retry=only_retry, force_retry=force_retry,
+                )
+                if not should_run:
+                    skip_count += 1
+                    continue
 
-                # Step 1: ActivityList probe (fast read-only check, retries once on 429 with rotated proxy)
-                probe_res = {}
-                for _p_try in range(2):
-                    probe_res = self.api.probe_activity(sn=sn, model=dev.model, proxy_url=self._current_proxy_url())
-                    if int(probe_res.get("http") or 0) == 429:
-                        self.logger.log("[API-REDEEM] ActivityList HTTP 429 cho SN=%s -> xoay proxy..." % sn)
-                        self._rotate_proxy(f"rate_limit_429:{sn}")
+                owner = normalize_email(self.state_store.get(sn).get("account") or "")
+                if not probe_only and not owner:
+                    self.logger.log("--- [%d/%d] SKIP SN=%s: chua co tai khoan so huu trong state (chay --add-products truoc) ---" % (
+                        idx, len(batch_devices), sn))
+                    skip_count += 1
+                    continue
+
+                claimed = False
+                acc_claimed = False
+                if self.coordinator is not None and self.coordinator.active and not dry_run:
+                    if not self.coordinator.try_claim_device(sn):
+                        skip_count += 1
                         continue
-                    break
+                    claimed = True
 
-                probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
-                event_key, redeem_state, req_time = _pick_google_ai_event_detail(probe_json)
-                res_code = probe_json.get("Result")
-                self.logger.log("=== [%d/%d] API-PROBE SN=%s MODEL=%s http=%s Result=%s event=%s state=%s ===" % (
-                    idx, len(devices), sn, dev.model, probe_res.get("http"), res_code, event_key or "-", redeem_state))
+                try:
+                    if processed > 0 and device_delay > 0 and not dry_run and self.sleep_fn:
+                        self.sleep_fn(device_delay)
+                    processed += 1
 
-                if probe_only:
-                    if event_key and redeem_state == 1:
-                        probed_eligible += 1
-                    continue
+                    # Step 1: ActivityList probe (fast read-only check, retries once on 429 with rotated proxy)
+                    probe_res = {}
+                    for _p_try in range(2):
+                        probe_res = self.api.probe_activity(sn=sn, model=dev.model, proxy_url=self._current_proxy_url())
+                        if int(probe_res.get("http") or 0) == 429:
+                            self.logger.log("[API-REDEEM] ActivityList HTTP 429 cho SN=%s -> xoay proxy..." % sn)
+                            self._rotate_proxy(f"rate_limit_429:{sn}")
+                            continue
+                        break
 
-                if int(probe_res.get("http") or 0) != 200 or not probe_json:
-                    continue
+                    probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
+                    event_key, redeem_state, req_time = _pick_google_ai_event_detail(probe_json)
+                    res_code = probe_json.get("Result")
+                    self.logger.log("=== [%d/%d] API-PROBE SN=%s MODEL=%s http=%s Result=%s event=%s state=%s ===" % (
+                        idx, len(batch_devices), sn, dev.model, probe_res.get("http"), res_code, event_key or "-", redeem_state))
 
-                if not event_key or res_code in (11, 23):
-                    if not dry_run:
-                        rec_no = self.state_store.record_outcome(
-                            sn=sn, model=dev.model, cn=dev.cn, sub=sub_tier, events=["NO_OFFER"],
-                            message=f"ActivityList Result={res_code}", account=owner,
+                    if probe_only:
+                        if event_key and redeem_state == 1:
+                            probed_eligible += 1
+                        continue
+
+                    if int(probe_res.get("http") or 0) != 200 or not probe_json:
+                        continue
+
+                    if not event_key or res_code in (11, 23):
+                        if not dry_run:
+                            rec_no = self.state_store.record_outcome(
+                                sn=sn, model=dev.model, cn=dev.cn, sub=sub_tier, events=["NO_OFFER"],
+                                message=f"ActivityList Result={res_code}", account=owner,
+                            )
+                            if self.coordinator is not None and self.coordinator.active and rec_no:
+                                self.coordinator.publish_device_outcome(sn, rec_no)
+                        continue
+
+                    if redeem_state != 1:
+                        req_part = f" RequestTime={req_time}" if req_time else ""
+                        self.logger.log("[API-REDEEM] SN=%s khong the doi (RedeemState=%d%s, chi doi khi state=1)." % (
+                            sn, redeem_state, req_part))
+                        if redeem_state in (2, 3, 4) and not dry_run:
+                            existing_st = (self.state_store.get(sn).get("status") or "").lower()
+                            if existing_st != DeviceStatus.REDEEMED:
+                                eff_sub_no = (
+                                    "pro" if event_key == EVENT_PRO
+                                    else ("plus" if event_key == EVENT_PLUS else sub_tier)
+                                )
+                                rec_done = self.state_store.record_outcome(
+                                    sn=sn,
+                                    model=dev.model,
+                                    cn=dev.cn,
+                                    sub=eff_sub_no,
+                                    events=["NO_OFFER"],
+                                    message=f"ActivityList RedeemState={redeem_state}{req_part}",
+                                    account=owner,
+                                )
+                                if self.coordinator is not None and self.coordinator.active and rec_done:
+                                    self.coordinator.publish_device_outcome(sn, rec_done)
+                        continue
+
+                    if dry_run:
+                        self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
+                        continue
+
+                    # Lock owner account across VMs before Camoufox login / IMAP OTP / Redeem
+                    if self.coordinator is not None and self.coordinator.active:
+                        claim_acc_fn = getattr(self.coordinator, "try_claim_account", None)
+                        if callable(claim_acc_fn):
+                            if not claim_acc_fn(owner):
+                                if pass_num == 1:
+                                    self.logger.log(
+                                        "[API-REDEEM] Tai khoan '%s' dang duoc VM khac xu ly -> tam hoan SN=%s sang cuoi luot."
+                                        % (owner, sn)
+                                    )
+                                    deferred_devices.append(dev)
+                                else:
+                                    self.logger.log(
+                                        "[API-REDEEM] Tai khoan '%s' van dang ban o VM khac -> bo qua SN=%s trong phien nay."
+                                        % (owner, sn)
+                                    )
+                                processed -= 1
+                                skip_count += 1
+                                continue
+                            acc_claimed = True
+
+                    # Step 2: Obtain / reuse Member/Token for owner account via Camoufox aticket
+                    token, cusid, tok_err = self._acquire_member_token(owner)
+                    if not token:
+                        self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s) -> bo qua SN=%s." % (
+                            owner, tok_err, sn))
+                        continue
+
+                    # Step 3: Submit Redemption/Event/Redeem
+                    eff_sub = "pro" if event_key == EVENT_PRO else "plus"
+                    redeem_res = {}
+                    for _r_try in range(2):
+                        redeem_res = self.api.redeem_event(
+                            sn=sn,
+                            model=dev.model,
+                            cn=dev.cn,
+                            event_key=event_key,
+                            token=token,
+                            cusid=cusid,
+                            email=owner,
+                            proxy_url=self._current_proxy_url(),
                         )
-                        if self.coordinator is not None and self.coordinator.active and rec_no:
-                            self.coordinator.publish_device_outcome(sn, rec_no)
-                    continue
+                        if int(redeem_res.get("http") or 0) == 429:
+                            self._rotate_proxy(f"rate_limit_429:{sn}")
+                            continue
+                        break
 
-                if redeem_state != 1:
-                    req_part = f" RequestTime={req_time}" if req_time else ""
-                    self.logger.log("[API-REDEEM] SN=%s khong the doi (RedeemState=%d%s, chi doi khi state=1)." % (
-                        sn, redeem_state, req_part))
-                    if redeem_state in (2, 3, 4) and not dry_run:
-                        existing_st = (self.state_store.get(sn).get("status") or "").lower()
-                        if existing_st != DeviceStatus.REDEEMED:
-                            eff_sub_no = (
-                                "pro" if event_key == EVENT_PRO
-                                else ("plus" if event_key == EVENT_PLUS else sub_tier)
-                            )
-                            rec_done = self.state_store.record_outcome(
-                                sn=sn,
-                                model=dev.model,
-                                cn=dev.cn,
-                                sub=eff_sub_no,
-                                events=["NO_OFFER"],
-                                message=f"ActivityList RedeemState={redeem_state}{req_part}",
-                                account=owner,
-                            )
-                            if self.coordinator is not None and self.coordinator.active and rec_done:
-                                self.coordinator.publish_device_outcome(sn, rec_done)
-                    continue
+                    r_json = redeem_res.get("json")
+                    link = _find_offer_url(r_json) or _find_offer_url(redeem_res.get("raw") or "")
+                    redeem_code = ""
+                    r_code = None
+                    if isinstance(r_json, dict):
+                        r_code = r_json.get("Result")
+                        redeem_code = str(r_json.get("RedeemCode") or "").strip()
+                    raw_summary = str(r_json or redeem_res.get("raw") or "")[:240]
+                    self.logger.log("[API-REDEEM] SN=%s cn=%s http=%s link=%s code=%s resp=%s" % (
+                        sn, dev.cn or "-", redeem_res.get("http"), link or "-", redeem_code or "-", raw_summary))
 
-                if dry_run:
-                    self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
-                    continue
+                    events_out = []
+                    if link:
+                        self.offer_output.append_link(output_path, eff_sub, link)
+                        events_out.append("REDEEMED")
+                        ok_count += 1
+                    elif r_code == 1 and redeem_code:
+                        self.offer_output.append_link(output_path, eff_sub, redeem_code)
+                        events_out.append("REDEEMED")
+                        ok_count += 1
+                    else:
+                        low_resp = raw_summary.lower()
+                        if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
+                            events_out.append("WAIT_24H")
+                        elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
+                            events_out.append("INVALID_CN")
+                        elif r_code in (22, 24):
+                            events_out.append("NO_OFFER")
+                        else:
+                            events_out.append("TRANSIENT_ERR")
 
-                # Step 2: Obtain / reuse Member/Token for owner account via Camoufox aticket
-                token, cusid, tok_err = self._acquire_member_token(owner)
-                if not token:
-                    self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s) -> bo qua SN=%s." % (
-                        owner, tok_err, sn))
-                    continue
-
-                # Step 3: Submit Redemption/Event/Redeem
-                eff_sub = "pro" if event_key == EVENT_PRO else "plus"
-                redeem_res = {}
-                for _r_try in range(2):
-                    redeem_res = self.api.redeem_event(
+                    rec_out = self.state_store.record_outcome(
                         sn=sn,
                         model=dev.model,
                         cn=dev.cn,
-                        event_key=event_key,
-                        token=token,
-                        cusid=cusid,
-                        email=owner,
-                        proxy_url=self._current_proxy_url(),
+                        sub=eff_sub,
+                        events=events_out,
+                        link=link,
+                        wait_hours=wait_hours,
+                        message=raw_summary,
+                        account=owner,
                     )
-                    if int(redeem_res.get("http") or 0) == 429:
-                        self._rotate_proxy(f"rate_limit_429:{sn}")
-                        continue
-                    break
-
-                r_json = redeem_res.get("json")
-                link = _find_offer_url(r_json) or _find_offer_url(redeem_res.get("raw") or "")
-                redeem_code = ""
-                r_code = None
-                if isinstance(r_json, dict):
-                    r_code = r_json.get("Result")
-                    redeem_code = str(r_json.get("RedeemCode") or "").strip()
-                raw_summary = str(r_json or redeem_res.get("raw") or "")[:240]
-                self.logger.log("[API-REDEEM] SN=%s cn=%s http=%s link=%s code=%s resp=%s" % (
-                    sn, dev.cn or "-", redeem_res.get("http"), link or "-", redeem_code or "-", raw_summary))
-
-                events_out = []
-                if link:
-                    self.offer_output.append_link(output_path, eff_sub, link)
-                    events_out.append("REDEEMED")
-                    ok_count += 1
-                elif r_code == 1 and redeem_code:
-                    self.offer_output.append_link(output_path, eff_sub, redeem_code)
-                    events_out.append("REDEEMED")
-                    ok_count += 1
-                else:
-                    low_resp = raw_summary.lower()
-                    if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
-                        events_out.append("WAIT_24H")
-                    elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
-                        events_out.append("INVALID_CN")
-                    elif r_code in (22, 24):
-                        events_out.append("NO_OFFER")
-                    else:
-                        events_out.append("TRANSIENT_ERR")
-
-                rec_out = self.state_store.record_outcome(
-                    sn=sn,
-                    model=dev.model,
-                    cn=dev.cn,
-                    sub=eff_sub,
-                    events=events_out,
-                    link=link,
-                    wait_hours=wait_hours,
-                    message=raw_summary,
-                    account=owner,
-                )
-                if self.coordinator is not None and self.coordinator.active and rec_out:
-                    self.coordinator.publish_device_outcome(sn, rec_out)
-                if report_path:
-                    self.report_output.write_report(
-                        report_path, self.state_store.items, devices=all_devices, eligible_subs=eligible_subs
-                    )
-            finally:
-                if claimed and self.coordinator is not None:
-                    self.coordinator.release_device(sn)
+                    if self.coordinator is not None and self.coordinator.active and rec_out:
+                        self.coordinator.publish_device_outcome(sn, rec_out)
+                    if report_path:
+                        self.report_output.write_report(
+                            report_path, self.state_store.items, devices=all_devices, eligible_subs=eligible_subs
+                        )
+                finally:
+                    if acc_claimed and self.coordinator is not None:
+                        rel_acc_fn = getattr(self.coordinator, "release_account", None)
+                        if callable(rel_acc_fn):
+                            rel_acc_fn(owner)
+                    if claimed and self.coordinator is not None:
+                        self.coordinator.release_device(sn)
 
         if probe_only:
             self.logger.log("[API-PROBE DONE] probed=%d eligible=%d skipped=%d" % (processed, probed_eligible, skip_count))

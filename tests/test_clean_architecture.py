@@ -863,6 +863,176 @@ def test_api_redeem_skips_state4_and_does_not_repeat_camoufox_on_member_token_40
     assert len(published) == 1 and published[0][0] == "SN_STATE4"
 
 
+def test_redis_coordinator_account_lock_claim_release_and_close():
+    from app.infrastructure.redis_sync import RedisCoordinator
+
+    ops = []
+    held = {}
+
+    class FakeClient:
+        def set_nx_ex(self, key, val, ttl):
+            ops.append(("set_nx_ex", key, val, ttl))
+            if key in held:
+                return False
+            held[key] = val
+            return True
+
+        def release_if_owner(self, key, owner):
+            ops.append(("release", key, owner))
+            if held.get(key) == owner:
+                del held[key]
+                return True
+            return False
+
+        def close(self):
+            ops.append(("close",))
+
+    c1 = RedisCoordinator(url="redis://127.0.0.1:6379", prefix="myasus", worker_id="VM1-1")
+    c2 = RedisCoordinator(url="redis://127.0.0.1:6379", prefix="myasus", worker_id="VM2-2")
+    shared = FakeClient()
+    c1._client = shared
+    c2._client = shared
+    c1._active = True
+    c2._active = True
+
+    assert c1.try_claim_account("User@Domain.Example") is True
+    # Re-entrant for same worker
+    assert c1.try_claim_account("user@domain.example") is True
+    # Blocked for another worker while held
+    assert c2.try_claim_account("user@domain.example") is False
+    assert "myasus:lock:acc:user@domain.example" in held
+
+    c1.close()
+    assert "myasus:lock:acc:user@domain.example" not in held
+    assert c2.try_claim_account("user@domain.example") is True
+    c2.release_account("user@domain.example")
+    assert "myasus:lock:acc:user@domain.example" not in held
+
+
+def test_api_redeem_defers_and_retries_when_account_locked_by_other_vm():
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+
+    events = []
+    acc_attempts = {"count": 0}
+    links = []
+
+    class FakeCoord:
+        active = True
+        worker_id = "VM-TEST"
+
+        def sync_state(self, local_items, only_sns=None):
+            return {}
+
+        def try_claim_device(self, sn):
+            events.append(("claim_sn", sn))
+            return True
+
+        def release_device(self, sn):
+            events.append(("release_sn", sn))
+
+        def try_claim_account(self, email_addr):
+            acc_attempts["count"] += 1
+            events.append(("claim_acc", email_addr, acc_attempts["count"]))
+            # First attempt busy on another VM; second pass succeeds
+            return acc_attempts["count"] >= 2
+
+        def release_account(self, email_addr):
+            events.append(("release_acc", email_addr))
+
+        def publish_device_outcome(self, sn, rec):
+            events.append(("publish", sn, rec.get("status")))
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {
+                "http": 200,
+                "json": {
+                    "Result": 1,
+                    "Events": [{"EventKey": "Google_AI_Plus", "RedeemState": 1}],
+                },
+            }
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"result": 1, "token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig1234567890"}}
+
+        def get_user_data_by_ticket(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"CusId": "11111111-2222-3333-4444-555555555555"}}
+
+        def redeem_event(self, **kw):
+            events.append(("redeem", kw["sn"], kw["email"]))
+            return {
+                "http": 200,
+                "json": {
+                    "Result": 1,
+                    "RedeemState": 2,
+                    "RedeemCode": "https://one.google.com/offer/TESTCODE123",
+                },
+            }
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            events.append(("login", email_addr))
+            return True, "ok"
+
+        def export_cookies(self):
+            return [{"name": "aticket", "value": "c" * 32, "domain": ".asus.com"}]
+
+        def close(self):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            self.items = {
+                "SN_DEFER1": {"status": "registered", "registered": True, "account": "shared@domain.example"},
+            }
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", ""), "account": kw.get("account", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {"shared@domain.example": {"password": "pw"}},
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, _p, sub, lnk: links.append((sub, lnk)) or True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        coordinator=FakeCoord(),
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry("SN_DEFER1", "GA403UI", "ABCD")]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="out.csv",
+        report_path="rep.csv",
+        eligible_subs={"GA403UI": "pro"},
+        device_delay=0,
+    )
+    assert rc == 0
+    assert links == [("plus", "https://one.google.com/offer/TESTCODE123")]
+    # Pass 1 claimed SN, saw account locked, released SN without logging in;
+    # Pass 2 claimed SN + account, logged in, redeemed, released account + SN.
+    assert ("claim_acc", "shared@domain.example", 1) in events
+    assert ("claim_acc", "shared@domain.example", 2) in events
+    assert ("release_acc", "shared@domain.example") in events
+    assert events.count(("login", "shared@domain.example")) == 1
+
+
+
 
 
 

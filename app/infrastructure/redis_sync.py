@@ -272,6 +272,7 @@ class RedisCoordinator:
         self._client = Resp2RedisClient(url, tls=tls)
         self._active = False
         self._claimed_sns = set()
+        self._claimed_accounts = set()
 
     @property
     def active(self) -> bool:
@@ -291,6 +292,9 @@ class RedisCoordinator:
 
     def _sn_lock_key(self, sn: str) -> str:
         return f"{self.prefix}:lock:sn:{(sn or '').strip().upper()}"
+
+    def _acc_lock_key(self, email_addr: str) -> str:
+        return f"{self.prefix}:lock:acc:{(email_addr or '').strip().lower()}"
 
     def _log(self, msg: str) -> None:
         if self.logger:
@@ -407,6 +411,35 @@ class RedisCoordinator:
         except Exception:
             pass
 
+    def try_claim_account(self, email_addr: str) -> bool:
+        """Atomically claim an ASUS account lock so two VMs do not concurrently login / fetch OTP."""
+        if not self._active:
+            return True
+        norm = (email_addr or "").strip().lower()
+        if not norm:
+            return False
+        if norm in self._claimed_accounts:
+            return True
+        lock_key = self._acc_lock_key(norm)
+        try:
+            if not self._client.set_nx_ex(lock_key, self._worker_id, self.lock_ttl_sec):
+                return False
+            self._claimed_accounts.add(norm)
+            return True
+        except Exception as exc:
+            self._log("[REDIS] Account claim warning acc=%s: %s (proceeding locally)" % (norm, exc))
+            return True
+
+    def release_account(self, email_addr: str) -> None:
+        if not self._active:
+            return
+        norm = (email_addr or "").strip().lower()
+        self._claimed_accounts.discard(norm)
+        try:
+            self._client.release_if_owner(self._acc_lock_key(norm), self._worker_id)
+        except Exception:
+            pass
+
     def publish_device_outcome(self, sn: str, record: dict) -> None:
         if not self._active or not isinstance(record, dict):
             return
@@ -481,5 +514,7 @@ class RedisCoordinator:
     def close(self) -> None:
         for sn in list(self._claimed_sns):
             self.release_device(sn)
+        for acc in list(self._claimed_accounts):
+            self.release_account(acc)
         self._active = False
         self._client.close()
