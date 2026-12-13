@@ -677,7 +677,8 @@ def test_myasus_api_client_uses_exact_dto_schema_for_member_token_and_redeem(mon
     assert captured[1][1]["Reserved"] is None
     assert captured[1][1]["CheckNumber"] == "ABCD"
     assert captured[1][1]["Lang"] == "en"
-    assert captured[1][1]["TPM"] == ""
+    assert len(captured[1][1]["TPM"]) == 64
+    assert captured[1][1]["TPM"] == captured[1][1]["TPM"].upper()
 
 
 def test_extract_cusid_from_login_info_jwt_and_cookies():

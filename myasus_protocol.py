@@ -235,9 +235,11 @@ def cmd_token(a):
 
 
 def cmd_redeem(a):
+    import hashlib
     kv = load_kv(a.kv)
+    tpm_hex = hashlib.sha256((a.sn or "MyASUS").encode("utf-8")).hexdigest().upper()
     payload = {
-        "SN": a.sn, "TPM": "", "EventKey": a.event, "Model": a.model,
+        "SN": a.sn, "TPM": tpm_hex, "EventKey": a.event, "Model": a.model,
         "Project": "MyASUS", "Cusid": a.cusid, "Email": a.email,
         "Lang": a.lang, "Reserved": None, "CheckNumber": a.cn,
     }

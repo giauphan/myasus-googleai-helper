@@ -137,9 +137,10 @@ class MyAsusRedeemApiClient:
         proxy_url: str = "",
     ) -> dict:
         kv = self._get_kv()
+        tpm_hex = (tpm or "").strip() or hashlib.sha256((sn or "MyASUS").encode("utf-8")).hexdigest().upper()
         payload = {
             "SN": sn,
-            "TPM": (tpm or "").strip(),
+            "TPM": tpm_hex,
             "EventKey": event_key,
             "Model": model,
             "Project": "MyASUS",
