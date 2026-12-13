@@ -217,17 +217,18 @@ class ApiRedeemBatchService:
                 self._rotate_proxy(f"login_fail:{norm}")
                 continue
 
-            cusid = extract_cusid_from_cookies(cookies)
+            ck_cusid = extract_cusid_from_cookies(cookies)
+            li_cusid = ""
             info_debug = ""
-            if not cusid and self.products_api is not None:
+            if self.products_api is not None:
                 try:
                     info = self.products_api.get_login_info(ticket)
-                    cusid = extract_cusid_from_login_info(info)
-                    if not cusid and isinstance(info, dict):
-                        info_debug = str(info)[:180]
+                    li_cusid = extract_cusid_from_login_info(info)
+                    if not li_cusid and isinstance(info, dict):
+                        info_debug = "li_raw=" + str(info)[:200]
                 except Exception as exc:
-                    info_debug = f"LoginInfo_err={exc}"
-                    cusid = ""
+                    info_debug = f"li_err={exc}"
+            cusid = ck_cusid or li_cusid
 
             for tok_try in range(2):
                 res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
@@ -242,7 +243,7 @@ class ApiRedeemBatchService:
                 if tok:
                     jwt_cusid = extract_cusid_from_jwt(tok)
                     tok_parts = tok.split(".")
-                    jwt_info = ""
+                    jwt_meta = ""
                     if len(tok_parts) >= 2:
                         try:
                             import base64 as _b64
@@ -250,15 +251,21 @@ class ApiRedeemBatchService:
                             seg = tok_parts[1] + "=" * (-len(tok_parts[1]) % 4)
                             jp = _json.loads(_b64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
                             if isinstance(jp, dict):
-                                jwt_info = " jwt_keys=%s" % ",".join(sorted(jp.keys()))
+                                jwt_meta = " iss=%s aud=%s rv=%s" % (
+                                    jp.get("iss", "-"),
+                                    jp.get("aud", "-"),
+                                    jp.get("rv", "-"),
+                                )
                         except Exception:
                             pass
-                    if jwt_cusid:
+                    if not cusid and jwt_cusid:
                         cusid = jwt_cusid
                     self._token_cache[norm] = (tok, cusid)
-                    extra = f" ({info_debug})" if (not cusid and info_debug) else ""
-                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s tok_len=%d jwt=%s%s)%s." % (
-                        norm, cusid or "-", len(tok), len(tok_parts) >= 3, jwt_info, extra))
+                    extra = f" ({info_debug})" if info_debug else ""
+                    self.logger.log(
+                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s ck=%s li=%s sub=%s%s)%s."
+                        % (norm, cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
+                    )
                     return tok, cusid, ""
                 last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
                 # Camoufox login + aticket already succeeded; a non-429 /Member/Token error
