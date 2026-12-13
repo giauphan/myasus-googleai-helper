@@ -72,6 +72,7 @@ def add_products_batch(
         DeviceStatus.OTHER_ACCOUNT,
         DeviceStatus.WAIT_24H,
         DeviceStatus.INVALID_CN,
+        DeviceStatus.NO_OFFER,
     }
     queue = []
     for dev in merged_devices:

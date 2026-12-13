@@ -1032,6 +1032,63 @@ def test_api_redeem_defers_and_retries_when_account_locked_by_other_vm():
     assert events.count(("login", "shared@domain.example")) == 1
 
 
+def test_add_products_batch_skips_no_offer_devices_before_claiming():
+    from app.application.product_registration_usecase import add_products_batch
+    from app.domain.models import DeviceEntry
+
+    claimed = []
+    logs = []
+
+    class FakeCoord:
+        active = True
+
+        def pull_devices(self):
+            return []
+
+        def push_devices(self, _devs):
+            return 0
+
+        def sync_state(self, _items, only_sns=None):
+            return {}
+
+        def try_claim_device(self, sn):
+            claimed.append(sn)
+            return True
+
+        def release_device(self, _sn):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            self.items = {
+                "SN_NO_OFFER": {"status": "no_offer", "registered": False},
+            }
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def is_registered(self, sn):
+            return bool(self.items.get(sn, {}).get("registered"))
+
+        def save(self):
+            pass
+
+    rc = add_products_batch(
+        devices=[DeviceEntry("SN_NO_OFFER", "X1605VA", "1234")],
+        state_store=FakeState(),
+        account_store=type("A", (), {"accounts": {}, "default_max_devices": 2, "sync_from_state_items": lambda self, _x: None})(),
+        browser=type("B", (), {})(),
+        product_reg_url="https://account.asus.com/registerform.aspx",
+        coordinator=FakeCoord(),
+        eligible_subs={},
+        prompter=type("P", (), {"print_line": lambda self, m: logs.append(m)})(),
+    )
+    assert rc == 0
+    assert claimed == []
+    assert any("Khong con SN nao chua dang ky" in m for m in logs)
+
+
+
 
 
 
