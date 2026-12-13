@@ -701,6 +701,14 @@ def test_extract_cusid_from_login_info_jwt_and_cookies():
     ]) == "CK-123"
 
 
+def test_host_family_does_not_blacklist_generic_backconnect_gateways():
+    from app.infrastructure.proxy_guard import _host_family
+
+    assert _host_family("gw-us.bifrostnetwork.cc") == ""
+    assert _host_family("1.2.3.4") == ""
+    assert _host_family("vn-hcm-v014.prod.surfshark.com") == "vn-hcm.prod.surfshark.com"
+
+
 def test_api_redeem_skips_state4_and_does_not_repeat_camoufox_on_member_token_400():
     from app.application.api_redeem_usecase import ApiRedeemBatchService
     from app.domain.models import DeviceEntry

@@ -887,6 +887,8 @@ class CamoufoxAsusAccountDriver:
             otp_handled = False
             otp_submit_at = 0.0
             otp_reclicked = False
+            login_reclicked = False
+            login_submit_at = time.time()
             wait_end = time.time() + (45.0 if self.proxy_server else 25.0)
             while time.time() < wait_end:
                 time.sleep(0.6)
@@ -896,6 +898,30 @@ class CamoufoxAsusAccountDriver:
                 parsed_now = urllib.parse.urlparse(page.url or "")
                 cur_host = (parsed_now.hostname or "").lower()
                 cur_path = (parsed_now.path or "").lower()
+                if (
+                    not otp_handled
+                    and not login_reclicked
+                    and ("loginform" in cur_path or "signin" in cur_path)
+                    and (time.time() - login_submit_at) >= 10.0
+                ):
+                    login_reclicked = True
+                    try:
+                        self._dismiss_cookie_banner(page)
+                        page.evaluate(
+                            """() => {
+                              const isVis = (el) => {
+                                if (!el) return false;
+                                const r = el.getBoundingClientRect();
+                                return r.width > 4 && r.height > 4 && getComputedStyle(el).visibility !== 'hidden' && getComputedStyle(el).display !== 'none';
+                              };
+                              const all = Array.from(document.querySelectorAll('a, button, input[type="submit"], [role="button"], [class*="ButtonBlue"]')).filter(isVis);
+                              const btn = all.find(b => /^(Đăng nhập|登入|登录|Sign [Ii]n|Log [Ii]n|Login)$/i.test((b.textContent || b.value || '').trim()))
+                                || all.find(b => /ButtonBlue|btnLogin|btnSignIn|submit/i.test((b.id || '') + ' ' + (b.className || '')));
+                              if (btn && !btn.disabled) btn.click();
+                            }"""
+                        )
+                    except Exception:
+                        pass
                 if cur_host == "account.asus.com" and any(k in cur_path for k in ("product_reg", "registerform", "overview.aspx", "myproducts.aspx", "member")) and "loginform" not in cur_path and "signin" not in cur_path:
                     time.sleep(1.2)
                     self._log(f"[CAMOUFOX] Login OK -> {page.url}")

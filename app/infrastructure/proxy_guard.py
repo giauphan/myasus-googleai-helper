@@ -129,13 +129,17 @@ def _ip_subnet24(text: str) -> str:
 
 
 def _host_family(host: str) -> str:
-    """Normalize numbered proxy cluster hosts (e.g. vn-hcm-v014.prod.surfshark.com -> vn-hcm.prod.surfshark.com)."""
+    """Normalize numbered VPN cluster hosts (e.g. vn-hcm-v014.prod.surfshark.com -> vn-hcm.prod.surfshark.com).
+
+    Returns empty string for generic backconnect gateways (e.g. gw-us.bifrostnetwork.cc) so a single
+    failed residential session never blacklists the entire provider gateway.
+    """
     h = (host or "").strip().lower()
     if not h:
         return ""
-    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", h):
-        return _ip_subnet24(h)
-    return re.sub(r"-v\d+(?=\.)", "", h)
+    if re.search(r"-v\d+(?=\.)", h):
+        return re.sub(r"-v\d+(?=\.)", "", h)
+    return ""
 
 
 def parse_proxy_url(raw: str, *, source: str = "direct_url") -> Optional[ProxyLease]:

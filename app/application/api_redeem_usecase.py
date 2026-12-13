@@ -240,12 +240,25 @@ class ApiRedeemBatchService:
                     continue
                 tok = _extract_member_token(res.get("json"))
                 if tok:
-                    if not cusid:
-                        cusid = extract_cusid_from_jwt(tok)
+                    jwt_cusid = extract_cusid_from_jwt(tok)
+                    tok_parts = tok.split(".")
+                    jwt_info = ""
+                    if len(tok_parts) >= 2:
+                        try:
+                            import base64 as _b64
+                            import json as _json
+                            seg = tok_parts[1] + "=" * (-len(tok_parts[1]) % 4)
+                            jp = _json.loads(_b64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
+                            if isinstance(jp, dict):
+                                jwt_info = " jwt_keys=%s" % ",".join(sorted(jp.keys()))
+                        except Exception:
+                            pass
+                    if jwt_cusid:
+                        cusid = jwt_cusid
                     self._token_cache[norm] = (tok, cusid)
                     extra = f" ({info_debug})" if (not cusid and info_debug) else ""
-                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s)%s." % (
-                        norm, cusid or "-", extra))
+                    self.logger.log("[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s tok_len=%d jwt=%s%s)%s." % (
+                        norm, cusid or "-", len(tok), len(tok_parts) >= 3, jwt_info, extra))
                     return tok, cusid, ""
                 last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
                 # Camoufox login + aticket already succeeded; a non-429 /Member/Token error
