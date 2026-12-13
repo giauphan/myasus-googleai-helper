@@ -716,6 +716,45 @@ def test_host_family_does_not_blacklist_generic_backconnect_gateways():
     assert _host_family("vn-hcm-v014.prod.surfshark.com") == "vn-hcm.prod.surfshark.com"
 
 
+def test_camoufox_extract_cusid_intercepts_info_xhr_uuid():
+    from app.infrastructure.camoufox_signup import CamoufoxAsusAccountDriver
+
+    drv = CamoufoxAsusAccountDriver.__new__(CamoufoxAsusAccountDriver)
+    drv._logger = None
+
+    class FakeResp:
+        url = "https://account.asus.com/api/v1/Member/GetUserData"
+        headers = {"content-type": "application/json"}
+
+        def text(self):
+            return '{"Status":"200","Result":{"CusId":"14b7b500-1111-2222-3333-444455556666"}}'
+
+    class FakePage:
+        def __init__(self):
+            self._listeners = []
+
+        def evaluate(self, _js):
+            return ""
+
+        def on(self, event, fn):
+            if event == "response":
+                self._listeners.append(fn)
+
+        def remove_listener(self, event, fn):
+            if fn in self._listeners:
+                self._listeners.remove(fn)
+
+        def goto(self, _url, **_kw):
+            for fn in list(self._listeners):
+                fn(FakeResp())
+
+        def content(self):
+            return "<html></html>"
+
+    drv._page = FakePage()
+    assert drv.extract_cusid() == "14B7B500-1111-2222-3333-444455556666"
+
+
 def test_api_redeem_skips_state4_and_does_not_repeat_camoufox_on_member_token_400():
     from app.application.api_redeem_usecase import ApiRedeemBatchService
     from app.domain.models import DeviceEntry

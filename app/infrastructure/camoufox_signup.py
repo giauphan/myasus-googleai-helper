@@ -2,6 +2,7 @@
 """Camoufox browser adapter for creating ASUS accounts on account.asus.com/vn/signup.aspx."""
 
 import json
+import re
 import sys
 import time
 import urllib.parse
