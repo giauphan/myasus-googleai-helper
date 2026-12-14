@@ -71,6 +71,7 @@ def add_products_batch(
         DeviceStatus.REDEEMED,
         DeviceStatus.WAIT_24H,
         DeviceStatus.INVALID_CN,
+        DeviceStatus.INVALID_SN,
         DeviceStatus.NO_OFFER,
     }
     queue = []
@@ -259,18 +260,24 @@ def add_products_batch(
                 other_cnt += 1
                 _say(f"[SKIP] {sn} da thuoc tai khoan khac ({detail}) - khong luu status other_account.")
             elif outcome == "INVALID_CN":
+                low_det = str(detail or "").lower()
+                ev_name = (
+                    "INVALID_SN"
+                    if ("sêri" in low_det or "seri" in low_det or "serial" in low_det or "序號" in low_det or "序列号" in low_det)
+                    else "INVALID_CN"
+                )
                 rec_out = state_store.record_outcome(
                     sn=sn,
                     model=dev.model,
                     cn=dev.cn,
                     sub=sub_tier,
-                    events=["INVALID_CN"],
+                    events=[ev_name],
                     message=detail,
                 )
                 if coordinator is not None and coordinator.active and rec_out:
                     coordinator.publish_device_outcome(sn, rec_out)
                 failed_cnt += 1
-                _say(f"[ERR] {sn} khong hop le ({detail}).")
+                _say(f"[ERR] {sn} khong hop le ({ev_name}: {detail}).")
             else:
                 if str(detail or "").startswith("PAGE_ERROR_") and callable(on_account_rotate):
                     rot_reason = f"proxy_err:{cur_acc_email}" if "PROXY" in str(detail or "") else f"login_net_err:{cur_acc_email}"

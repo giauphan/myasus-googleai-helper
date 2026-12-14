@@ -1515,6 +1515,28 @@ def test_api_redeem_round_robin_caches_and_rotates_three_accounts(tmp_path):
         assert scache.get(em).get("token")
 
 
+def test_dashboard_csv_parser_extracts_model_codes_and_skips_missing_cn():
+    from app.presentation.dashboard_server import extract_clean_model_code, parse_devices_csv_text
+
+    assert extract_clean_model_code("ASUS ROG Strix G18 G815LR-S9002W") == "G815LR"
+    assert extract_clean_model_code("ASUS Chromebook Plus CX34 (CX3402CBA-PQ0144)") == "CX3402CBA"
+    assert extract_clean_model_code("GU405AR") == "GU405AR"
+
+    sample = (
+        "sn,model,cn\n"
+        "T6NRKD01505923E,ASUS ROG Strix G18 G815LR-S9002W,GXA6\n"
+        "TAN0CV09Z524439,ASUS Vivobook 15 (X1504ZA-BQ1838W),\n"
+        "SBN0CX01R280466,ASUS Vivobook S 15 M5506UA-MA008W,3H19\n"
+    )
+    entries, skipped_no_cn = parse_devices_csv_text(sample)
+    assert skipped_no_cn == 1
+    assert [(e.sn, e.model, e.cn) for e in entries] == [
+        ("T6NRKD01505923E", "G815LR", "GXA6"),
+        ("SBN0CX01R280466", "M5506UA", "3H19"),
+    ]
+
+
+
 
 def test_other_account_status_removed_unblocked_and_dropped_in_redis_sync():
     from app.domain.models import DeviceStatus

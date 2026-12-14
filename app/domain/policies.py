@@ -90,6 +90,10 @@ def apply_outcome_to_record(
             out["wait_until_ts"] = until_ts
             out["wait_until"] = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(until_ts))
         out["message"] = clean_msg or ("wait 24h until %s" % out.get("wait_until", "-"))
+    elif "INVALID_SN" in ev_set:
+        out["registered"] = False
+        out["status"] = DeviceStatus.INVALID_SN
+        out["message"] = clean_msg or ("invalid SN: %s" % sn)
     elif "INVALID_CN" in ev_set:
         out["registered"] = True
         out["status"] = DeviceStatus.INVALID_CN
@@ -165,6 +169,9 @@ def evaluate_device_eligibility(
                 rem_h, rec.get("wait_until", "-"))
         return True, "24h cooldown finished; ready to claim"
 
+    if status == DeviceStatus.INVALID_SN:
+        return False, "invalid serial number"
+
     if status == DeviceStatus.INVALID_CN:
         if cn and cn == rec.get("failed_cn"):
             return False, "CN %s previously marked invalid" % cn
@@ -191,6 +198,8 @@ def short_status_message(rec: dict) -> str:
         return "wait 24h until %s%s" % (until, acc_note)
     if st == DeviceStatus.NO_OFFER:
         return msg or "no Google AI offer"
+    if st == DeviceStatus.INVALID_SN:
+        return msg or "invalid SN"
     if st == DeviceStatus.INVALID_CN:
         return msg or ("invalid CN (%s)" % (rec.get("failed_cn") or "-"))
     if st == DeviceStatus.RETRY_LATER:

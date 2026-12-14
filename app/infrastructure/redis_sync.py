@@ -417,7 +417,7 @@ class RedisCoordinator:
                 rec = json.loads(raw)
                 st = rec.get("status") or ""
                 until_ts = float(rec.get("wait_until_ts") or 0)
-                if st == "redeemed" or st == "invalid_cn" or st == "no_offer" or (st == "wait_24h" and until_ts > time.time()):
+                if st in ("redeemed", "invalid_cn", "invalid_sn", "no_offer") or (st == "wait_24h" and until_ts > time.time()):
                     self.release_device(norm_sn)
                     return False
             return True
@@ -536,6 +536,38 @@ class RedisCoordinator:
             except Exception:
                 continue
         return out
+
+    def pull_all_state(self) -> Dict[str, dict]:
+        """Pull all device state records from Redis <prefix>:state hash."""
+        if not self._active:
+            return {}
+        try:
+            raw = self._client.hgetall_dict(self.state_hash_key)
+        except Exception as exc:
+            self._log("[REDIS] Pull all state warning: %s" % exc)
+            return {}
+        out: Dict[str, dict] = {}
+        for sn_k, js in raw.items():
+            try:
+                rec = json.loads(js)
+                if isinstance(rec, dict):
+                    out[sn_k.strip().upper()] = rec
+            except Exception:
+                continue
+        return out
+
+    def delete_device(self, sn: str) -> None:
+        """Delete an SN from both <prefix>:devices and <prefix>:state hashes."""
+        if not self._active:
+            return
+        norm_sn = (sn or "").strip().upper()
+        if not norm_sn:
+            return
+        try:
+            self._client.execute("HDEL", self.devices_hash_key, norm_sn)
+            self._client.execute("HDEL", self.state_hash_key, norm_sn)
+        except Exception as exc:
+            self._log("[REDIS] Delete device warning SN=%s: %s" % (norm_sn, exc))
 
     def close(self) -> None:
         for sn in list(self._claimed_sns):
