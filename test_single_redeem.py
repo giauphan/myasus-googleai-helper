@@ -64,7 +64,7 @@ def _pick_account(
     pw_arg: str,
     default_pw: str,
     session_cache=None,
-    pool_size: int = 3,
+    pool_size: int = 10,
     state_items=None,
 ) -> Tuple[str, str]:
     target = normalize_email(email_arg)
@@ -116,7 +116,7 @@ def main(argv=None) -> int:
     ap.add_argument("--model", required=True, help="Model may (vd: GA403UI, X1407QA)")
     ap.add_argument("--cn", required=True, help="Check Number 4 ky tu")
     ap.add_argument("--account", default="", help="Email tai khoan ASUS trong accounts.json (bo trong = xoay vong round-robin trong pool)")
-    ap.add_argument("--account-pool-size", type=int, default=3, help="So tai khoan cache & xoay vong round-robin (mac dinh: 3)")
+    ap.add_argument("--account-pool-size", type=int, default=10, help="So tai khoan cache & xoay vong round-robin (mac dinh: 10)")
     ap.add_argument("--password", default="", help="Mat khau tai khoan ASUS (neu khong co trong accounts.json)")
     ap.add_argument("--event-key", default="", help="Ep EventKey (bo trong = tu lay tu ActivityList)")
     ap.add_argument("--probe-only", action="store_true", help="Chi goi ActivityList, khong login / khong goi Redeem")

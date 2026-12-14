@@ -63,7 +63,7 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--session-cache", default=default_session_cache, help="File cache cookie/JWT phien dang nhap (config/session_cache.json)")
     ap.add_argument("--no-session-cache", action="store_true", help="Tat cache cookie/JWT ra dia (luon mo Camoufox moi)")
     ap.add_argument("--account", default="", help="Ep dung 1 tai khoan ASUS duy nhat cho ca phien (khong can --add-products)")
-    ap.add_argument("--account-pool-size", type=int, default=3, help="So tai khoan ASUS cache & xoay vong round-robin (mac dinh: 3; dat 1 de giu 1 tai khoan)")
+    ap.add_argument("--account-pool-size", type=int, default=10, help="So tai khoan ASUS cache & xoay vong round-robin (mac dinh: 10; dat 1 de giu 1 tai khoan)")
     ap.add_argument("--use-owner-account", action="store_true", help="Bat buoc dung dung tai khoan chu so huu trong state (bo qua SN chua add)")
     ap.add_argument("--sn", default="", help="Chay le 1 SN truc tiep (dung kem --model va --cn)")
     ap.add_argument("--model", default="", help="Model may khi dung --sn")
