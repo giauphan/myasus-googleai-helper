@@ -1475,10 +1475,11 @@ def test_api_redeem_round_robin_caches_and_rotates_three_accounts(tmp_path):
         state_store=FakeState(),
         account_store=type("A", (), {
             "accounts": {
-                "acc1@domain.example": {"password": "pw1", "status": "active"},
-                "acc2@domain.example": {"password": "pw2", "status": "active"},
-                "acc3@domain.example": {"password": "pw3", "status": "active"},
-                "acc4@domain.example": {"password": "pw4", "status": "active"},
+                "acc0_used@domain.example": {"password": "pw0", "status": "active", "devices": ["OLD_SN_1"]},
+                "acc1@domain.example": {"password": "pw1", "status": "active", "devices": []},
+                "acc2@domain.example": {"password": "pw2", "status": "active", "devices": []},
+                "acc3@domain.example": {"password": "pw3", "status": "active", "devices": []},
+                "acc4@domain.example": {"password": "pw4", "status": "active", "devices": []},
             },
             "sync_from_state_items": lambda self, _x: None,
         })(),

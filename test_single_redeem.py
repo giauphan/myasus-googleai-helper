@@ -25,7 +25,7 @@ from app.application.api_redeem_usecase import (
     _pick_google_ai_event_detail,
 )
 from app.domain.models import DeviceEntry, DeviceStatus
-from app.domain.policies import extract_cusid_from_login_info, normalize_email, normalize_sn
+from app.domain.policies import count_account_devices, extract_cusid_from_login_info, normalize_email, normalize_sn
 from app.infrastructure.camoufox_signup import DEFAULT_ASUS_PRODUCT_REG_URL, TW_ASUS_PRODUCT_REG_URL
 from app.infrastructure.gmail_imap import GmailImapOtpProvider
 from app.infrastructure.myasus_api_client import MyAsusRedeemApiClient
@@ -65,6 +65,7 @@ def _pick_account(
     default_pw: str,
     session_cache=None,
     pool_size: int = 3,
+    state_items=None,
 ) -> Tuple[str, str]:
     target = normalize_email(email_arg)
     if target:
@@ -77,6 +78,8 @@ def _pick_account(
     for em, rec in sorted(acc_store.accounts.items()):
         if (rec.get("status") or "active").lower() != "active":
             continue
+        if count_account_devices(acc_store.accounts, em, state_items=state_items) != 0:
+            continue
         pw = (pw_arg or rec.get("password") or default_pw or "").strip()
         if em and pw:
             active_list.append((normalize_email(em), pw))
@@ -85,7 +88,7 @@ def _pick_account(
 
     pool = active_list[:target_n]
     if session_cache is not None:
-        # Round-robin across the pool: pick an uncached slot first to warm up the pool,
+        # Round-robin across the zero-product pool: pick an uncached slot first to warm up the pool,
         # otherwise pick the account with the oldest last_used_ts.
         ranked = []
         for em, pw in pool:
@@ -223,6 +226,7 @@ def main(argv=None) -> int:
         # Step 2 & 3: 3-tier session cache (JWT -> aticket refresh -> Camoufox login)
         session_cache = None if a.no_session_cache else JsonSessionCacheStore(a.session_cache)
         acc_store = JsonAccountStore(a.accounts_file)
+        acc_store.sync_from_state_items(state_store.items)
         email_addr, password = _pick_account(
             acc_store,
             a.account,
@@ -230,6 +234,7 @@ def main(argv=None) -> int:
             otp_cfg.default_account_password,
             session_cache=session_cache,
             pool_size=a.account_pool_size,
+            state_items=state_store.items,
         )
         if not email_addr:
             logger.log("[ERR] Khong tim thay tai khoan hop le trong accounts.json (hay truyen --account va --password).")

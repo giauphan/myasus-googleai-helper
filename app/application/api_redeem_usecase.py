@@ -21,6 +21,7 @@ from app.application.ports import (
 from app.domain.models import DeviceEntry, DeviceStatus
 from app.domain.parsers import extract_google_offer_url
 from app.domain.policies import (
+    count_account_devices,
     evaluate_device_eligibility,
     extract_cusid_from_cookies,
     extract_cusid_from_jwt,
@@ -165,6 +166,7 @@ class ApiRedeemBatchService:
         self._token_cache: Dict[str, Tuple[str, str]] = {}
         self._failed_accounts = set()
         self._rr_account_idx = 0
+        self._rr_pool: List[str] = []
 
     def _current_proxy_url(self) -> str:
         if self.proxy_controller is not None and self.proxy_controller.active:
@@ -202,26 +204,43 @@ class ApiRedeemBatchService:
             return True
         return False
 
+    def _is_zero_product_account(self, email_addr: str) -> bool:
+        norm = normalize_email(email_addr)
+        if not norm:
+            return False
+        state_items = getattr(self.state_store, "items", None)
+        return count_account_devices(self.account_store.accounts, norm, state_items=state_items) == 0
+
     def _build_account_pool(self, pool_size: int) -> List[str]:
-        """Build up to pool_size active accounts, prioritizing accounts already cached in RAM or disk."""
+        """Build up to pool_size active zero-product accounts, keeping already-selected pool accounts warm."""
         target_n = max(1, int(pool_size or 1))
         pool: List[str] = []
         seen = set()
 
-        def _add(em: str) -> None:
+        def _add(em: str, *, allow_existing_pool: bool = False) -> None:
             norm = normalize_email(em)
             if not norm or norm in seen or norm in self._failed_accounts:
+                return
+            if not allow_existing_pool and not self._is_zero_product_account(norm):
                 return
             seen.add(norm)
             pool.append(norm)
 
-        # 1. Accounts already warm in RAM
+        # 1. Keep accounts already selected into this run's round-robin pool
+        for em in self._rr_pool:
+            _add(em, allow_existing_pool=True)
+            if len(pool) >= target_n:
+                self._rr_pool = list(pool)
+                return pool
+
+        # 2. Active zero-product accounts already warm in RAM
         for em in self._token_cache.keys():
             _add(em)
             if len(pool) >= target_n:
+                self._rr_pool = list(pool)
                 return pool
 
-        # 2. Active accounts with disk cache (ordered by oldest last_used_ts for cross-run fairness)
+        # 3. Active zero-product accounts with disk cache (ordered by oldest last_used_ts)
         if self.session_cache is not None:
             cached_candidates = []
             for em, rec in sorted((self.account_store.accounts or {}).items()):
@@ -229,6 +248,8 @@ class ApiRedeemBatchService:
                 if not norm or norm in seen or norm in self._failed_accounts:
                     continue
                 if str((rec or {}).get("status") or "active").strip().lower() != "active":
+                    continue
+                if not self._is_zero_product_account(norm):
                     continue
                 srec = self.session_cache.get(norm) or {}
                 if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
@@ -238,19 +259,24 @@ class ApiRedeemBatchService:
             for _ts, norm in cached_candidates:
                 _add(norm)
                 if len(pool) >= target_n:
+                    self._rr_pool = list(pool)
                     return pool
 
-        # 3. Fill remaining slots with active accounts that have a password
+        # 4. Fill remaining slots with active zero-product accounts that have a password
         for em, rec in sorted((self.account_store.accounts or {}).items()):
             norm = normalize_email(em)
             if not norm or norm in seen or norm in self._failed_accounts:
                 continue
             if str((rec or {}).get("status") or "active").strip().lower() != "active":
                 continue
+            if not self._is_zero_product_account(norm):
+                continue
             if self._resolve_password(norm):
                 _add(norm)
                 if len(pool) >= target_n:
+                    self._rr_pool = list(pool)
                     return pool
+        self._rr_pool = list(pool)
         return pool
 
     def _next_round_robin_account(self, pool_size: int) -> str:
