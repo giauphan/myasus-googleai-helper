@@ -804,7 +804,10 @@ class ApiRedeemBatchService:
                         ok_count += 1
                     else:
                         low_resp = raw_summary.lower()
-                        if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
+                        r_state = int(r_json.get("RedeemState") or 0) if isinstance(r_json, dict) else 0
+                        if r_code == 2 and r_state in (2, 3, 4):
+                            events_out.append("NO_OFFER")
+                        elif r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
                             events_out.append("WAIT_24H")
                         elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
                             events_out.append("INVALID_CN")

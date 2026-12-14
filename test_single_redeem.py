@@ -229,14 +229,16 @@ def main(argv=None) -> int:
 
         if redeem_state in (2, 3, 4) and not a.event_key:
             existing_st = (state_store.get(sn).get("status") or "").lower()
+            req_part = f" RequestTime={req_time}" if req_time else ""
+            logger.log(f"[STEP 1] SN={sn} khong the doi (RedeemState={redeem_state}{req_part}, chi doi khi state=1) -> dung som.")
             if existing_st != DeviceStatus.REDEEMED:
                 eff_sub_no = "pro" if ev_key == EVENT_PRO else ("plus" if ev_key == EVENT_PLUS else "")
-                req_part = f" RequestTime={req_time}" if req_time else ""
                 _sync_outcome(
                     eff_sub=eff_sub_no,
                     events_out=["NO_OFFER"],
                     message=f"ActivityList RedeemState={redeem_state}{req_part}",
                 )
+            return 0
 
         event_key = (a.event_key or ev_key or "").strip()
         if not event_key:
@@ -417,7 +419,10 @@ def main(argv=None) -> int:
             events_out.append("REDEEMED")
         else:
             low_resp = raw_summary.lower()
-            if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
+            r_state = int(r_json.get("RedeemState") or 0) if isinstance(r_json, dict) else 0
+            if r_code == 2 and r_state in (2, 3, 4):
+                events_out.append("NO_OFFER")
+            elif r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
                 events_out.append("WAIT_24H")
             elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
                 events_out.append("INVALID_CN")
