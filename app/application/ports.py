@@ -262,3 +262,17 @@ class RedeemApiPort(Protocol):
 class UserPromptPort(Protocol):
     def prompt(self, text: str) -> str: ...
     def print_line(self, text: str) -> None: ...
+
+
+class SessionCachePort(Protocol):
+    def get(self, email_addr: str) -> dict: ...
+    def save_session(
+        self,
+        email_addr: str,
+        *,
+        aticket: str = "",
+        token: str = "",
+        cusid: str = "",
+        token_exp: float = 0.0,
+    ) -> dict: ...
+    def invalidate(self, email_addr: str) -> None: ...

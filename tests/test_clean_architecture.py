@@ -1192,6 +1192,222 @@ def test_api_redeem_reuses_single_account_for_unregistered_devices_without_add_p
     ]
 
 
+def test_session_cache_store_persists_and_invalidates(tmp_path):
+    from app.infrastructure.storage import JsonSessionCacheStore
+
+    p = str(tmp_path / "session_cache.json")
+    s1 = JsonSessionCacheStore(p)
+    s1.save_session(
+        "User@Domain.Example",
+        aticket="a" * 32,
+        token="jwt.payload.sig",
+        cusid="11111111-2222-3333-4444-555555555555",
+        token_exp=9999999999.0,
+    )
+    s2 = JsonSessionCacheStore(p)
+    rec = s2.get("user@domain.example")
+    assert rec["aticket"] == "a" * 32
+    assert rec["token"] == "jwt.payload.sig"
+    assert rec["cusid"] == "11111111-2222-3333-4444-555555555555"
+    assert rec["token_exp"] == 9999999999.0
+
+    s2.invalidate("user@domain.example")
+    s3 = JsonSessionCacheStore(p)
+    assert s3.get("user@domain.example") == {}
+
+
+def test_api_redeem_uses_disk_jwt_and_aticket_cache_without_opening_browser(tmp_path):
+    import base64
+    import json
+    import time
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+    from app.infrastructure.storage import JsonSessionCacheStore
+
+    def _make_jwt(exp_ts):
+        hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+        pay = base64.urlsafe_b64encode(json.dumps({"exp": exp_ts, "sub": "sub1"}).encode()).decode().rstrip("=")
+        return f"{hdr}.{pay}.sig1234567890"
+
+    valid_jwt = _make_jwt(int(time.time()) + 3600)
+    expired_jwt = _make_jwt(int(time.time()) - 300)
+    refreshed_jwt = _make_jwt(int(time.time()) + 7200)
+
+    cache_path = str(tmp_path / "session_cache.json")
+    scache = JsonSessionCacheStore(cache_path)
+    scache.save_session(
+        "cached@domain.example",
+        aticket="e" * 32,
+        token=valid_jwt,
+        cusid="11111111-2222-3333-4444-555555555555",
+        token_exp=time.time() + 3600,
+    )
+
+    calls = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {"http": 200, "json": {"Result": 1, "Events": [{"EventKey": "Google_AI_Plus", "RedeemState": 1}]}}
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            calls.append(("exchange_token", ticket))
+            return {"http": 200, "json": {"result": 1, "token": refreshed_jwt}}
+
+        def get_user_data_by_ticket(self, *, ticket, proxy_url=""):
+            calls.append(("get_user_data", ticket))
+            return {"http": 200, "json": {"CusId": "11111111-2222-3333-4444-555555555555"}}
+
+        def redeem_event(self, **kw):
+            calls.append(("redeem", kw["sn"], kw["token"]))
+            return {"http": 200, "json": {"Result": 1, "RedeemState": 2, "RedeemCode": f"https://one.google.com/offer/OK_{kw['sn']}"}}
+
+    def _boom_browser(_r, _g):
+        raise AssertionError("Camoufox must NOT be opened when JWT or aticket cache is valid")
+
+    class FakeState:
+        def __init__(self):
+            self.items = {}
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", ""), "account": kw.get("account", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+        def save(self):
+            pass
+
+    # Tier 1: valid JWT on disk -> 0 browser opens, 0 /Member/Token calls
+    svc1 = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {"cached@domain.example": {"password": "pw", "status": "active"}},
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=_boom_browser,
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        session_cache=scache,
+        sleep_fn=lambda _s: None,
+    )
+    dev1 = [DeviceEntry("SN_CACHE_1", "GA403UI", "1111")]
+    assert svc1.run_batch(devices=dev1, all_devices=dev1, output_path="o.csv", report_path="r.csv", eligible_subs={"GA403UI": "plus"}, device_delay=0) == 0
+    assert calls == [("redeem", "SN_CACHE_1", valid_jwt)]
+
+    # Tier 2: expired JWT + valid aticket on disk -> 0 browser opens, refreshes via /Member/Token
+    calls.clear()
+    scache.save_session(
+        "cached@domain.example",
+        aticket="e" * 32,
+        token=expired_jwt,
+        cusid="11111111-2222-3333-4444-555555555555",
+        token_exp=time.time() - 300,
+    )
+    svc2 = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {"cached@domain.example": {"password": "pw", "status": "active"}},
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=_boom_browser,
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        session_cache=scache,
+        sleep_fn=lambda _s: None,
+    )
+    dev2 = [DeviceEntry("SN_CACHE_2", "GA403UI", "2222")]
+    assert svc2.run_batch(devices=dev2, all_devices=dev2, output_path="o.csv", report_path="r.csv", eligible_subs={"GA403UI": "plus"}, device_delay=0) == 0
+    assert calls == [
+        ("exchange_token", "e" * 32),
+        ("redeem", "SN_CACHE_2", refreshed_jwt),
+    ]
+    assert scache.get("cached@domain.example")["token"] == refreshed_jwt
+
+
+def test_api_redeem_refreshes_stale_cache_on_http_401(tmp_path):
+    import time
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+    from app.infrastructure.storage import JsonSessionCacheStore
+
+    scache = JsonSessionCacheStore(str(tmp_path / "session_cache.json"))
+    scache.save_session(
+        "stale@domain.example",
+        aticket="f" * 32,
+        token="stale.jwt.tok12345",
+        cusid="11111111-2222-3333-4444-555555555555",
+        token_exp=time.time() + 3600,
+    )
+    events = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {"http": 200, "json": {"Result": 1, "Events": [{"EventKey": "Google_AI_Plus", "RedeemState": 1}]}}
+
+        def get_user_data_by_ticket(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"CusId": "99999999-2222-3333-4444-555555555555"}}
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"result": 1, "token": "fresh.jwt.tok99999"}}
+
+        def redeem_event(self, **kw):
+            events.append(("redeem", kw["token"]))
+            if kw["token"] == "stale.jwt.tok12345":
+                return {"http": 401, "json": {"Result": 99}}
+            return {"http": 200, "json": {"Result": 1, "RedeemState": 2, "RedeemCode": "https://one.google.com/offer/FRESH1"}}
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            events.append(("camoufox_login", email_addr))
+            return True, "ok"
+        def export_cookies(self):
+            return [{"name": "aticket", "value": "9" * 32, "domain": ".asus.com"}]
+        def close(self):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            self.items = {}
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {"stale@domain.example": {"password": "pw", "status": "active"}},
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        session_cache=scache,
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry("SN_401_RETRY", "GA403UI", "3333")]
+    assert svc.run_batch(devices=devs, all_devices=devs, output_path="o.csv", report_path="r.csv", eligible_subs={"GA403UI": "plus"}, device_delay=0) == 0
+    assert events == [
+        ("redeem", "stale.jwt.tok12345"),
+        ("camoufox_login", "stale@domain.example"),
+        ("redeem", "fresh.jwt.tok99999"),
+    ]
+    assert scache.get("stale@domain.example")["token"] == "fresh.jwt.tok99999"
+
+
+
 
 
 

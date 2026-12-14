@@ -34,4 +34,6 @@ accounts_config*copy*.json
 config/accounts_config*copy*.json
 accounts.json
 config/accounts.json
+session_cache.json
+config/session_cache.json
 *.html

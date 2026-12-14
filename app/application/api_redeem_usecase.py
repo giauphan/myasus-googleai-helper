@@ -15,6 +15,7 @@ from app.application.ports import (
     ProxySessionPort,
     RedeemApiPort,
     ReportOutputPort,
+    SessionCachePort,
     StateStorePort,
 )
 from app.domain.models import DeviceEntry, DeviceStatus
@@ -64,6 +65,24 @@ def _extract_member_token(obj) -> str:
             if tok:
                 return tok
     return ""
+
+
+def _extract_jwt_exp(token: str) -> float:
+    """Decode JWT payload `exp` claim (Unix timestamp) without verifying signature."""
+    parts = (token or "").split(".")
+    if len(parts) < 2:
+        return 0.0
+    try:
+        import base64
+        import json
+
+        seg = parts[1] + "=" * (-len(parts[1]) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
+        if isinstance(payload, dict) and payload.get("exp") is not None:
+            return float(payload["exp"])
+    except Exception:
+        return 0.0
+    return 0.0
 
 
 def _extract_ticket_from_cookies(cookies) -> str:
@@ -122,6 +141,7 @@ class ApiRedeemBatchService:
         login_url: str = "https://account.asus.com/tw/product_reg.aspx",
         proxy_controller: Optional[ProxySessionPort] = None,
         coordinator: Optional[CoordinationPort] = None,
+        session_cache: Optional[SessionCachePort] = None,
         sleep_fn: Optional[Callable[[float], None]] = time.sleep,
     ):
         self.api = api
@@ -139,6 +159,7 @@ class ApiRedeemBatchService:
         self.login_url = login_url
         self.proxy_controller = proxy_controller
         self.coordinator = coordinator
+        self.session_cache = session_cache
         self.sleep_fn = sleep_fn
         # Per-run cache: email -> (member_token, cusid) so /Member/Token is only called once per account
         self._token_cache: Dict[str, Tuple[str, str]] = {}
@@ -164,6 +185,22 @@ class ApiRedeemBatchService:
             return self.default_password
         return ""
 
+    def _has_usable_cached_session(self, email_addr: str) -> bool:
+        norm = normalize_email(email_addr)
+        if not norm:
+            return False
+        if norm in self._token_cache:
+            return True
+        if self.session_cache is None:
+            return False
+        rec = self.session_cache.get(norm) or {}
+        tok = str(rec.get("token") or "").strip()
+        cid = str(rec.get("cusid") or "").strip()
+        exp = float(rec.get("token_exp") or _extract_jwt_exp(tok) or 0.0)
+        if tok and cid and exp > (time.time() + 60.0):
+            return True
+        return False
+
     def _pick_reusable_account(self, preferred_account: str = "") -> str:
         pref = normalize_email(preferred_account)
         if pref:
@@ -171,6 +208,17 @@ class ApiRedeemBatchService:
         for cached_em in self._token_cache.keys():
             if cached_em and cached_em not in self._failed_accounts:
                 return cached_em
+        # Prefer an active account that already has a cached JWT or aticket on disk (zero browser opens)
+        if self.session_cache is not None:
+            for em, rec in sorted((self.account_store.accounts or {}).items()):
+                norm = normalize_email(em)
+                if not norm or norm in self._failed_accounts:
+                    continue
+                if str((rec or {}).get("status") or "active").strip().lower() != "active":
+                    continue
+                srec = self.session_cache.get(norm) or {}
+                if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
+                    return norm
         for em, rec in sorted((self.account_store.accounts or {}).items()):
             norm = normalize_email(em)
             if not norm or norm in self._failed_accounts:
@@ -182,14 +230,145 @@ class ApiRedeemBatchService:
                 return norm
         return ""
 
-    def _acquire_member_token(self, email_addr: str, *, retries: int = 2) -> Tuple[str, str, str]:
-        """Log into ASUS SSO via Camoufox, grab aticket cookie, exchange /Member/Token. Returns (token, cusid, err)."""
+    def _exchange_ticket_for_member_token(
+        self,
+        norm: str,
+        ticket: str,
+        *,
+        existing_cusid: str = "",
+        cookies=None,
+        browser_cusid: str = "",
+        source_label: str = "",
+    ) -> Tuple[str, str, str]:
+        """Use an aticket to resolve AOCC CusId + exchange /Member/Token. Returns (token, cusid, err)."""
+        ck_cusid = extract_cusid_from_cookies(cookies or [])
+        aocc_cusid = ""
+        li_cusid = ""
+        info_debug = ""
+        get_ud_fn = getattr(self.api, "get_user_data_by_ticket", None)
+        if not existing_cusid and callable(get_ud_fn):
+            try:
+                ud_res = get_ud_fn(ticket=ticket, proxy_url=self._current_proxy_url())
+                ud_json = ud_res.get("json") if isinstance(ud_res, dict) else None
+                aocc_cusid = extract_cusid_from_login_info(ud_json) if isinstance(ud_json, dict) else ""
+                if not aocc_cusid and isinstance(ud_res, dict):
+                    info_debug = f"aocc_http={ud_res.get('http')} aocc={str(ud_json)[:160]}"
+            except Exception as exc:
+                info_debug = f"aocc_err={exc}"
+        if not existing_cusid and not aocc_cusid and not browser_cusid and not ck_cusid and self.products_api is not None:
+            try:
+                info = self.products_api.get_login_info(ticket)
+                li_cusid = extract_cusid_from_login_info(info)
+            except Exception as exc:
+                if not info_debug:
+                    info_debug = f"li_err={exc}"
+        cusid = existing_cusid or aocc_cusid or browser_cusid or ck_cusid or li_cusid
+
+        last_err = "MEMBER_TOKEN_ERR"
+        for _tok_try in range(2):
+            res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
+            http_code = int(res.get("http") or 0)
+            if http_code == 429:
+                self.logger.log("[API-REDEEM] /Member/Token bi HTTP 429 -> xoay proxy & thu lai...")
+                self._rotate_proxy(f"rate_limit_429:{norm}")
+                if self.sleep_fn:
+                    self.sleep_fn(2.0)
+                continue
+            tok = _extract_member_token(res.get("json"))
+            if tok:
+                jwt_cusid = extract_cusid_from_jwt(tok)
+                tok_exp = _extract_jwt_exp(tok)
+                tok_parts = tok.split(".")
+                jwt_meta = ""
+                if len(tok_parts) >= 2:
+                    try:
+                        import base64 as _b64
+                        import json as _json
+
+                        seg = tok_parts[1] + "=" * (-len(tok_parts[1]) % 4)
+                        jp = _json.loads(_b64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
+                        if isinstance(jp, dict):
+                            jwt_meta = " iss=%s aud=%s rv=%s" % (
+                                jp.get("iss", "-"),
+                                jp.get("aud", "-"),
+                                jp.get("rv", "-"),
+                            )
+                    except Exception:
+                        pass
+                if not cusid and jwt_cusid:
+                    cusid = jwt_cusid
+                self._token_cache[norm] = (tok, cusid)
+                if self.session_cache is not None:
+                    self.session_cache.save_session(
+                        norm,
+                        aticket=ticket,
+                        token=tok,
+                        cusid=cusid,
+                        token_exp=tok_exp,
+                    )
+                extra = f" ({info_debug})" if info_debug else ""
+                src = f" [{source_label}]" if source_label else ""
+                self.logger.log(
+                    "[API-REDEEM] Doi /Member/Token OK%s cho '%s' (cusid=%s aocc=%s br=%s ck=%s li=%s sub=%s%s)%s."
+                    % (src, norm, cusid or "-", aocc_cusid or existing_cusid or "-", browser_cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
+                )
+                return tok, cusid, ""
+            last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
+            return "", "", last_err
+        return "", "", last_err
+
+    def _acquire_member_token(
+        self,
+        email_addr: str,
+        *,
+        retries: int = 2,
+        force_refresh: bool = False,
+    ) -> Tuple[str, str, str]:
+        """Get (token, cusid, err) using 3-tier cache: RAM -> disk JWT/aticket -> Camoufox login."""
         norm = normalize_email(email_addr)
+        if force_refresh:
+            self._token_cache.pop(norm, None)
+            self._failed_accounts.discard(norm)
+            if self.session_cache is not None:
+                self.session_cache.invalidate(norm)
+
+        # Tier 1a: in-memory cache
         if norm in self._token_cache:
             tok, cid = self._token_cache[norm]
             return tok, cid, ""
         if norm in self._failed_accounts:
             return "", "", "account_skipped_in_session"
+
+        # Tier 1b & Tier 2: persistent disk session cache (0 browser opens, 0 OTPs)
+        if self.session_cache is not None and not force_refresh:
+            srec = self.session_cache.get(norm) or {}
+            c_tok = str(srec.get("token") or "").strip()
+            c_cid = str(srec.get("cusid") or "").strip()
+            c_exp = float(srec.get("token_exp") or _extract_jwt_exp(c_tok) or 0.0)
+            if c_tok and c_cid and c_exp > (time.time() + 60.0):
+                self._token_cache[norm] = (c_tok, c_cid)
+                rem_min = max(0, int((c_exp - time.time()) / 60.0))
+                self.logger.log(
+                    "[API-REDEEM] Dung lai JWT cache cho '%s' (cusid=%s, con ~%d phut, khong can mo Camoufox)."
+                    % (norm, c_cid, rem_min)
+                )
+                return c_tok, c_cid, ""
+
+            c_ticket = str(srec.get("aticket") or "").strip()
+            if len(c_ticket) >= 16:
+                self.logger.log("[API-REDEEM] JWT het han -> thu doi /Member/Token bang aticket cache cho '%s'..." % norm)
+                tok, cid, err = self._exchange_ticket_for_member_token(
+                    norm,
+                    c_ticket,
+                    existing_cusid=c_cid,
+                    source_label="aticket_cache",
+                )
+                if tok:
+                    return tok, cid, ""
+                self.logger.log("[API-REDEEM] aticket cache cua '%s' het han (%s) -> dang nhap lai bang Camoufox." % (norm, err))
+                self.session_cache.invalidate(norm)
+
+        # Tier 3: Camoufox web login + Gmail IMAP OTP
         pw = self._resolve_password(norm)
         if not pw:
             self._failed_accounts.add(norm)
@@ -205,6 +384,8 @@ class ApiRedeemBatchService:
             )
             browser = self.browser_factory(relay_url, geo_country)
             ticket = ""
+            cookies = []
+            browser_cusid = ""
             try:
                 self.logger.log("[API-REDEEM] Dang nhap Camoufox lay cookie aticket cho '%s' (lan %d/%d)..." % (
                     norm, attempt + 1, max(1, int(retries))))
@@ -229,7 +410,6 @@ class ApiRedeemBatchService:
                 ticket = _extract_ticket_from_cookies(cookies)
                 get_ud_fn = getattr(self.api, "get_user_data_by_ticket", None)
                 ext_cusid_fn = getattr(browser, "extract_cusid", None)
-                browser_cusid = ""
                 if ticket and not callable(get_ud_fn) and callable(ext_cusid_fn):
                     try:
                         browser_cusid = str(ext_cusid_fn() or "").strip()
@@ -243,71 +423,19 @@ class ApiRedeemBatchService:
                 self._rotate_proxy(f"login_fail:{norm}")
                 continue
 
-            ck_cusid = extract_cusid_from_cookies(cookies)
-            aocc_cusid = ""
-            li_cusid = ""
-            info_debug = ""
-            get_ud_fn = getattr(self.api, "get_user_data_by_ticket", None)
-            if callable(get_ud_fn):
-                try:
-                    ud_res = get_ud_fn(ticket=ticket, proxy_url=self._current_proxy_url())
-                    ud_json = ud_res.get("json") if isinstance(ud_res, dict) else None
-                    aocc_cusid = extract_cusid_from_login_info(ud_json) if isinstance(ud_json, dict) else ""
-                    if not aocc_cusid and isinstance(ud_res, dict):
-                        info_debug = f"aocc_http={ud_res.get('http')} aocc={str(ud_json)[:160]}"
-                except Exception as exc:
-                    info_debug = f"aocc_err={exc}"
-            if not aocc_cusid and not browser_cusid and not ck_cusid and self.products_api is not None:
-                try:
-                    info = self.products_api.get_login_info(ticket)
-                    li_cusid = extract_cusid_from_login_info(info)
-                except Exception as exc:
-                    if not info_debug:
-                        info_debug = f"li_err={exc}"
-            cusid = aocc_cusid or browser_cusid or ck_cusid or li_cusid
-
-            for tok_try in range(2):
-                res = self.api.exchange_member_token(ticket=ticket, proxy_url=self._current_proxy_url())
-                http_code = int(res.get("http") or 0)
-                if http_code == 429:
-                    self.logger.log("[API-REDEEM] /Member/Token bi HTTP 429 -> xoay proxy & thu lai...")
-                    self._rotate_proxy(f"rate_limit_429:{norm}")
-                    if self.sleep_fn:
-                        self.sleep_fn(2.0)
-                    continue
-                tok = _extract_member_token(res.get("json"))
-                if tok:
-                    jwt_cusid = extract_cusid_from_jwt(tok)
-                    tok_parts = tok.split(".")
-                    jwt_meta = ""
-                    if len(tok_parts) >= 2:
-                        try:
-                            import base64 as _b64
-                            import json as _json
-                            seg = tok_parts[1] + "=" * (-len(tok_parts[1]) % 4)
-                            jp = _json.loads(_b64.urlsafe_b64decode(seg).decode("utf-8", errors="replace"))
-                            if isinstance(jp, dict):
-                                jwt_meta = " iss=%s aud=%s rv=%s" % (
-                                    jp.get("iss", "-"),
-                                    jp.get("aud", "-"),
-                                    jp.get("rv", "-"),
-                                )
-                        except Exception:
-                            pass
-                    if not cusid and jwt_cusid:
-                        cusid = jwt_cusid
-                    self._token_cache[norm] = (tok, cusid)
-                    extra = f" ({info_debug})" if info_debug else ""
-                    self.logger.log(
-                        "[API-REDEEM] Doi /Member/Token OK cho '%s' (cusid=%s aocc=%s br=%s ck=%s li=%s sub=%s%s)%s."
-                        % (norm, cusid or "-", aocc_cusid or "-", browser_cusid or "-", ck_cusid or "-", li_cusid or "-", jwt_cusid or "-", jwt_meta, extra)
-                    )
-                    return tok, cusid, ""
-                last_err = f"MEMBER_TOKEN_ERR(http={http_code}, body={str(res.get('json') or res.get('raw') or '')[:160]})"
-                # Camoufox login + aticket already succeeded; a non-429 /Member/Token error
-                # (e.g. HTTP 400 payload/ticket rejection) will not be fixed by repeating OTP login.
-                self._failed_accounts.add(norm)
-                return "", "", last_err
+            tok, cid, err = self._exchange_ticket_for_member_token(
+                norm,
+                ticket,
+                cookies=cookies,
+                browser_cusid=browser_cusid,
+            )
+            if tok:
+                return tok, cid, ""
+            last_err = err
+            # Camoufox login + aticket already succeeded; a non-429 /Member/Token error
+            # (e.g. HTTP 400 payload/ticket rejection) will not be fixed by repeating OTP login.
+            self._failed_accounts.add(norm)
+            return "", "", last_err
 
         self._failed_accounts.add(norm)
         return "", "", last_err
@@ -486,7 +614,8 @@ class ApiRedeemBatchService:
                         continue
 
                     # Lock owner account across VMs only when Camoufox login / IMAP OTP is needed
-                    if self.coordinator is not None and self.coordinator.active and owner not in self._token_cache:
+                    used_cached_token = self._has_usable_cached_session(owner)
+                    if self.coordinator is not None and self.coordinator.active and not used_cached_token:
                         claim_acc_fn = getattr(self.coordinator, "try_claim_account", None)
                         if callable(claim_acc_fn):
                             if not claim_acc_fn(owner):
@@ -506,17 +635,18 @@ class ApiRedeemBatchService:
                                 continue
                             acc_claimed = True
 
-                    # Step 2: Obtain / reuse Member/Token for owner account via Camoufox aticket
+                    # Step 2: Obtain / reuse Member/Token for owner account (RAM -> disk cache -> Camoufox)
                     token, cusid, tok_err = self._acquire_member_token(owner)
                     if not token:
                         self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s) -> bo qua SN=%s." % (
                             owner, tok_err, sn))
                         continue
 
-                    # Step 3: Submit Redemption/Event/Redeem
+                    # Step 3: Submit Redemption/Event/Redeem (auto-refresh stale cache once on HTTP 401)
                     eff_sub = "pro" if event_key == EVENT_PRO else "plus"
                     redeem_res = {}
-                    for _r_try in range(2):
+                    refreshed_on_401 = False
+                    for _r_try in range(3):
                         redeem_res = self.api.redeem_event(
                             sn=sn,
                             model=dev.model,
@@ -527,8 +657,16 @@ class ApiRedeemBatchService:
                             email=owner,
                             proxy_url=self._current_proxy_url(),
                         )
-                        if int(redeem_res.get("http") or 0) == 429:
+                        r_http = int(redeem_res.get("http") or 0)
+                        if r_http == 429:
                             self._rotate_proxy(f"rate_limit_429:{sn}")
+                            continue
+                        if r_http == 401 and used_cached_token and not refreshed_on_401:
+                            refreshed_on_401 = True
+                            self.logger.log("[API-REDEEM] Token cache bi HTTP 401 cho '%s' -> xoa cache & dang nhap lai..." % owner)
+                            token, cusid, tok_err = self._acquire_member_token(owner, force_refresh=True)
+                            if not token:
+                                break
                             continue
                         break
 

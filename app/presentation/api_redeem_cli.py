@@ -19,6 +19,7 @@ from app.infrastructure.storage import (
     FileLogger,
     JsonAccountStore,
     JsonDeviceStateStore,
+    JsonSessionCacheStore,
     load_devices,
     load_dotenv,
     load_eligible_subs,
@@ -46,6 +47,7 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
     default_report = os.path.join(base_dir, "asus-gemini", "device_status_report.csv")
     default_state = os.path.join(base_dir, "device_state.json")
     default_accounts = resolve_config_path(base_dir, "accounts.json")
+    default_session_cache = os.path.join(base_dir, "config", "session_cache.json")
     default_gmail = resolve_config_path(base_dir, "accounts_config.json")
     default_kv = resolve_config_path(base_dir, "kv_extract.json")
     log_path = os.path.join(base_dir, "logs", "redeem_api.log")
@@ -58,6 +60,8 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--report-csv", default=default_report, help="File CSV bao cao trang thai")
     ap.add_argument("--state-file", default=default_state, help="File cache trang thai (device_state.json)")
     ap.add_argument("--accounts-file", default=default_accounts, help="File tai khoan ASUS (accounts.json)")
+    ap.add_argument("--session-cache", default=default_session_cache, help="File cache cookie/JWT phien dang nhap (config/session_cache.json)")
+    ap.add_argument("--no-session-cache", action="store_true", help="Tat cache cookie/JWT ra dia (luon mo Camoufox moi)")
     ap.add_argument("--account", default="", help="Ep dung 1 tai khoan ASUS duy nhat cho ca phien (khong can --add-products)")
     ap.add_argument("--use-owner-account", action="store_true", help="Bat buoc dung dung tai khoan chu so huu trong state (bo qua SN chua add)")
     ap.add_argument("--sn", default="", help="Chay le 1 SN truc tiep (dung kem --model va --cn)")
@@ -171,6 +175,7 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
                 otp_client = None
 
         login_url = TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL
+        session_cache = None if a.no_session_cache else JsonSessionCacheStore(a.session_cache)
         svc = ApiRedeemBatchService(
             api=MyAsusRedeemApiClient(kv_path=a.kv),
             products_api=AsusProductsApiClient(website="tw" if a.tw else "vn"),
@@ -191,6 +196,7 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
             login_url=login_url,
             proxy_controller=proxy_ctrl,
             coordinator=redis_coord,
+            session_cache=session_cache,
         )
         return svc.run_batch(
             devices=devices,

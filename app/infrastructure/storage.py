@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import time
+from typing import Dict
 import xml.etree.ElementTree as ET
 import zipfile
 
@@ -681,3 +682,78 @@ def load_otp_config(path: str) -> OtpConfig:
         proxy=proxy_cfg,
         redis=redis_cfg,
     )
+
+
+class JsonSessionCacheStore:
+    """Persists per-account ASUS web aticket + Member JWT + AOCC CusId locally so Camoufox/OTP is reused."""
+
+    def __init__(self, path: str):
+        self.path = path
+        self.sessions: Dict[str, dict] = {}
+        self.load()
+
+    def load(self) -> None:
+        self.sessions = {}
+        if not self.path or not os.path.exists(self.path):
+            return
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                raw = json.load(f)
+            src = raw.get("sessions", raw) if isinstance(raw, dict) else {}
+            if isinstance(src, dict):
+                for k, v in src.items():
+                    em = normalize_email(k)
+                    if em and isinstance(v, dict):
+                        self.sessions[em] = dict(v)
+        except Exception:
+            self.sessions = {}
+
+    def save(self) -> None:
+        if not self.path:
+            return
+        parent = os.path.dirname(os.path.abspath(self.path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        tmp = self.path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"sessions": self.sessions}, f, ensure_ascii=False, indent=2, sort_keys=True)
+        os.replace(tmp, self.path)
+
+    def get(self, email_addr: str) -> dict:
+        em = normalize_email(email_addr)
+        if not em:
+            return {}
+        return dict(self.sessions.get(em) or {})
+
+    def save_session(
+        self,
+        email_addr: str,
+        *,
+        aticket: str = "",
+        token: str = "",
+        cusid: str = "",
+        token_exp: float = 0.0,
+    ) -> dict:
+        em = normalize_email(email_addr)
+        if not em:
+            return {}
+        rec = dict(self.sessions.get(em) or {})
+        if aticket:
+            rec["aticket"] = str(aticket).strip()
+        if token:
+            rec["token"] = str(token).strip()
+        if cusid:
+            rec["cusid"] = str(cusid).strip()
+        if token_exp and float(token_exp) > 0:
+            rec["token_exp"] = float(token_exp)
+        rec["updated_ts"] = time.time()
+        rec["updated_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.sessions[em] = rec
+        self.save()
+        return dict(rec)
+
+    def invalidate(self, email_addr: str) -> None:
+        em = normalize_email(email_addr)
+        if em and em in self.sessions:
+            del self.sessions[em]
+            self.save()

@@ -21,7 +21,7 @@ is_placeholder() {
 }
 
 # 1. Block tracked/staged runtime secret/config files
-BANNED_FILES_RE='(^|/)(\.env|config/\.env|accounts_config\.json|config/accounts_config\.json|accounts_config.*copy.*\.json|accounts\.json|config/accounts\.json|kv_extract\.json|config/kv_extract\.json|device_state\.json|devices\.txt)$'
+BANNED_FILES_RE='(^|/)(\.env|config/\.env|accounts_config\.json|config/accounts_config\.json|accounts_config.*copy.*\.json|accounts\.json|config/accounts\.json|session_cache\.json|config/session_cache\.json|kv_extract\.json|config/kv_extract\.json|device_state\.json|devices\.txt)$'
 
 if [ "$MODE" = "staged" ]; then
     FILES_LIST="$(git diff --cached --name-only --diff-filter=ACMR)"

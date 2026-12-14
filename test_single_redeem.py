@@ -9,6 +9,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from typing import Tuple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -18,6 +19,7 @@ if HERE not in sys.path:
 from app.application.api_redeem_usecase import (
     EVENT_PLUS,
     EVENT_PRO,
+    _extract_jwt_exp,
     _extract_member_token,
     _find_offer_url,
     _pick_google_ai_event_detail,
@@ -32,6 +34,7 @@ from app.infrastructure.storage import (
     FileLogger,
     JsonAccountStore,
     JsonDeviceStateStore,
+    JsonSessionCacheStore,
     load_dotenv,
     load_otp_config,
     resolve_config_path,
@@ -55,12 +58,26 @@ def _extract_aticket(cookies) -> str:
     return ""
 
 
-def _pick_account(acc_store: JsonAccountStore, email_arg: str, pw_arg: str, default_pw: str) -> Tuple[str, str]:
+def _pick_account(
+    acc_store: JsonAccountStore,
+    email_arg: str,
+    pw_arg: str,
+    default_pw: str,
+    session_cache=None,
+) -> Tuple[str, str]:
     target = normalize_email(email_arg)
     if target:
         rec = acc_store.accounts.get(target) or {}
         pw = (pw_arg or rec.get("password") or default_pw or "").strip()
         return target, pw
+    if session_cache is not None:
+        for em, rec in sorted(acc_store.accounts.items()):
+            if (rec.get("status") or "active").lower() != "active":
+                continue
+            srec = session_cache.get(em) or {}
+            if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
+                pw = (pw_arg or rec.get("password") or default_pw or "").strip()
+                return normalize_email(em), pw
     for em, rec in sorted(acc_store.accounts.items()):
         if (rec.get("status") or "active").lower() != "active":
             continue
@@ -93,6 +110,8 @@ def main(argv=None) -> int:
     ap.add_argument("--output", default=os.path.join(HERE, "asus-gemini", "asus subscriptuon gemini.csv"), help="File CSV luu link offer")
     ap.add_argument("--state-file", default=os.path.join(HERE, "device_state.json"), help="File cache trang thai (device_state.json)")
     ap.add_argument("--accounts-file", default=resolve_config_path(HERE, "accounts.json"))
+    ap.add_argument("--session-cache", default=os.path.join(HERE, "config", "session_cache.json"), help="File cache cookie/JWT phien dang nhap")
+    ap.add_argument("--no-session-cache", action="store_true", help="Tat cache cookie/JWT, luon mo Camoufox moi")
     ap.add_argument("--gmail-config", default=resolve_config_path(HERE, "accounts_config.json"))
     ap.add_argument("--kv", default=resolve_config_path(HERE, "kv_extract.json"))
     add_proxy_cli_arguments(ap, include_rotate_per_device=False)
@@ -189,11 +208,14 @@ def main(argv=None) -> int:
             logger.log("[ERR] Khong tim thay EventKey Google AI trong ActivityList (co the dung --event-key de ep).")
             return 1
 
-        # Step 2: Camoufox login -> aticket
+        # Step 2 & 3: 3-tier session cache (JWT -> aticket refresh -> Camoufox login)
+        session_cache = None if a.no_session_cache else JsonSessionCacheStore(a.session_cache)
         acc_store = JsonAccountStore(a.accounts_file)
-        email_addr, password = _pick_account(acc_store, a.account, a.password, otp_cfg.default_account_password)
-        if not email_addr or not password:
-            logger.log("[ERR] Khong tim thay tai khoan/mat khau hop le trong accounts.json (hay truyen --account va --password).")
+        email_addr, password = _pick_account(
+            acc_store, a.account, a.password, otp_cfg.default_account_password, session_cache=session_cache
+        )
+        if not email_addr:
+            logger.log("[ERR] Khong tim thay tai khoan hop le trong accounts.json (hay truyen --account va --password).")
             return 2
 
         otp_client = None
@@ -203,44 +225,107 @@ def main(argv=None) -> int:
             except Exception:
                 otp_client = None
         login_url = TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL
-        logger.log(f"[STEP 2] Camoufox login '{email_addr}' (khong goi RegProduct) ...")
-        browser = build_camoufox_driver(
-            headless=bool(a.headless),
-            proxy_controller=proxy_ctrl,
-            logger=logger,
-        )
-        ok_b, det_b = browser.login_account(
-            email_addr,
-            password,
-            login_url=login_url,
-            otp_client=otp_client,
-            otp_timeout_sec=120.0,
-            otp_poll_interval=3.0,
-        )
-        if not ok_b:
-            logger.log(f"[ERR] Camoufox login that bai: {det_b}")
-            return 1
 
-        cookies = browser.export_cookies()
-        aticket = _extract_aticket(cookies)
-        if not aticket:
-            logger.log("[ERR] Dang nhap OK nhung khong lay duoc cookie aticket.")
-            return 1
+        def _obtain_session(*, force_refresh: bool = False) -> Tuple[str, str, bool]:
+            nonlocal browser
+            if force_refresh and session_cache is not None:
+                session_cache.invalidate(email_addr)
 
-        # Step 3: AOCC OAuth GetUserData -> CusId + /Member/Token -> JWT
-        ud_res = api.get_user_data_by_ticket(ticket=aticket, proxy_url=proxy_url)
-        cusid = extract_cusid_from_login_info(ud_res.get("json") if isinstance(ud_res, dict) else None)
-        tok_res = api.exchange_member_token(ticket=aticket, proxy_url=proxy_url)
-        token = _extract_member_token(tok_res.get("json") if isinstance(tok_res, dict) else None)
-        logger.log(
-            f"[STEP 3] AOCC cusid={cusid or '-'} (http={ud_res.get('http') if isinstance(ud_res, dict) else '-'}) | "
-            f"Member/Token ok={bool(token)} (http={tok_res.get('http') if isinstance(tok_res, dict) else '-'})"
-        )
+            if session_cache is not None and not force_refresh:
+                srec = session_cache.get(email_addr) or {}
+                c_tok = str(srec.get("token") or "").strip()
+                c_cid = str(srec.get("cusid") or "").strip()
+                c_exp = float(srec.get("token_exp") or _extract_jwt_exp(c_tok) or 0.0)
+                if c_tok and c_cid and c_exp > (time.time() + 60.0):
+                    rem_min = max(0, int((c_exp - time.time()) / 60.0))
+                    logger.log(
+                        f"[STEP 2-3] Dung lai JWT cache cho '{email_addr}' (cusid={c_cid}, con ~{rem_min} phut, 0 browser)."
+                    )
+                    return c_tok, c_cid, True
+
+                c_ticket = str(srec.get("aticket") or "").strip()
+                if len(c_ticket) >= 16:
+                    logger.log(f"[STEP 2-3] JWT het han -> thu refresh bang aticket cache cho '{email_addr}' (0 browser)...")
+                    cid_r = c_cid
+                    if not cid_r:
+                        ud_r = api.get_user_data_by_ticket(ticket=c_ticket, proxy_url=proxy_url)
+                        cid_r = extract_cusid_from_login_info(ud_r.get("json") if isinstance(ud_r, dict) else None)
+                    tok_r = api.exchange_member_token(ticket=c_ticket, proxy_url=proxy_url)
+                    tok_val = _extract_member_token(tok_r.get("json") if isinstance(tok_r, dict) else None)
+                    if tok_val and cid_r:
+                        session_cache.save_session(
+                            email_addr,
+                            aticket=c_ticket,
+                            token=tok_val,
+                            cusid=cid_r,
+                            token_exp=_extract_jwt_exp(tok_val),
+                        )
+                        logger.log(f"[STEP 2-3] Refresh /Member/Token bang aticket cache OK (cusid={cid_r}).")
+                        return tok_val, cid_r, True
+                    logger.log(f"[STEP 2-3] aticket cache het han -> dang nhap lai bang Camoufox.")
+                    session_cache.invalidate(email_addr)
+
+            if not password:
+                logger.log(f"[ERR] Thieu mat khau cho '{email_addr}'.")
+                return "", "", False
+
+            logger.log(f"[STEP 2] Camoufox login '{email_addr}' (khong goi RegProduct) ...")
+            browser = build_camoufox_driver(
+                headless=bool(a.headless),
+                proxy_controller=proxy_ctrl,
+                logger=logger,
+            )
+            try:
+                ok_b, det_b = browser.login_account(
+                    email_addr,
+                    password,
+                    login_url=login_url,
+                    otp_client=otp_client,
+                    otp_timeout_sec=120.0,
+                    otp_poll_interval=3.0,
+                )
+                if not ok_b:
+                    logger.log(f"[ERR] Camoufox login that bai: {det_b}")
+                    return "", "", False
+                cookies = browser.export_cookies()
+                aticket = _extract_aticket(cookies)
+            finally:
+                try:
+                    browser.close()
+                except Exception:
+                    pass
+                browser = None
+
+            if not aticket:
+                logger.log("[ERR] Dang nhap OK nhung khong lay duoc cookie aticket.")
+                return "", "", False
+
+            ud_res = api.get_user_data_by_ticket(ticket=aticket, proxy_url=proxy_url)
+            cid_new = extract_cusid_from_login_info(ud_res.get("json") if isinstance(ud_res, dict) else None)
+            tok_res = api.exchange_member_token(ticket=aticket, proxy_url=proxy_url)
+            tok_new = _extract_member_token(tok_res.get("json") if isinstance(tok_res, dict) else None)
+            logger.log(
+                f"[STEP 3] AOCC cusid={cid_new or '-'} (http={ud_res.get('http') if isinstance(ud_res, dict) else '-'}) | "
+                f"Member/Token ok={bool(tok_new)} (http={tok_res.get('http') if isinstance(tok_res, dict) else '-'})"
+            )
+            if not tok_new or not cid_new:
+                logger.log(f"[ERR] Thieu token hoac CusId. ud={ud_res} tok={tok_res}")
+                return "", "", False
+            if session_cache is not None:
+                session_cache.save_session(
+                    email_addr,
+                    aticket=aticket,
+                    token=tok_new,
+                    cusid=cid_new,
+                    token_exp=_extract_jwt_exp(tok_new),
+                )
+            return tok_new, cid_new, False
+
+        token, cusid, used_cache = _obtain_session(force_refresh=False)
         if not token or not cusid:
-            logger.log(f"[ERR] Thieu token hoac CusId. ud={ud_res} tok={tok_res}")
             return 1
 
-        # Step 4: Direct /Redemption/Event/Redeem (without RegProduct)
+        # Step 4: Direct /Redemption/Event/Redeem (auto-refresh once on HTTP 401 if token came from cache)
         logger.log(f"[STEP 4] Goi /Redemption/Event/Redeem SN={sn} CN={cn} EventKey={event_key} Account={email_addr} ...")
         r_res = api.redeem_event(
             sn=sn,
@@ -252,6 +337,20 @@ def main(argv=None) -> int:
             email=email_addr,
             proxy_url=proxy_url,
         )
+        if int(r_res.get("http") or 0) == 401 and used_cache:
+            logger.log(f"[STEP 4] Token cache bi HTTP 401 -> xoa cache & dang nhap lai '{email_addr}'...")
+            token, cusid, _ = _obtain_session(force_refresh=True)
+            if token and cusid:
+                r_res = api.redeem_event(
+                    sn=sn,
+                    model=model,
+                    cn=cn,
+                    event_key=event_key,
+                    token=token,
+                    cusid=cusid,
+                    email=email_addr,
+                    proxy_url=proxy_url,
+                )
         r_json = r_res.get("json")
         link = _find_offer_url(r_json) or _find_offer_url(r_res.get("raw") or "")
         r_code = r_json.get("Result") if isinstance(r_json, dict) else None
