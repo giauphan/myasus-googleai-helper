@@ -1407,6 +1407,114 @@ def test_api_redeem_refreshes_stale_cache_on_http_401(tmp_path):
     assert scache.get("stale@domain.example")["token"] == "fresh.jwt.tok99999"
 
 
+def test_api_redeem_round_robin_caches_and_rotates_three_accounts(tmp_path):
+    import base64
+    import json
+    import time
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+    from app.infrastructure.storage import JsonSessionCacheStore
+
+    def _make_jwt(sub_val):
+        hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+        pay = base64.urlsafe_b64encode(
+            json.dumps({"exp": int(time.time()) + 3600, "sub": sub_val}).encode()
+        ).decode().rstrip("=")
+        return f"{hdr}.{pay}.sig1234567890"
+
+    scache = JsonSessionCacheStore(str(tmp_path / "session_cache.json"))
+    logins = []
+    redeems = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {"http": 200, "json": {"Result": 1, "Events": [{"EventKey": "Google_AI_Plus", "RedeemState": 1}]}}
+
+        def get_user_data_by_ticket(self, *, ticket, proxy_url=""):
+            idx = ticket[0]
+            return {"http": 200, "json": {"CusId": f"{idx*8}-2222-3333-4444-555555555555"}}
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"result": 1, "token": _make_jwt(ticket[:4])}}
+
+        def redeem_event(self, **kw):
+            redeems.append((kw["sn"], kw["email"]))
+            return {"http": 200, "json": {"Result": 1, "RedeemState": 2, "RedeemCode": f"https://one.google.com/offer/RR_{kw['sn']}"}}
+
+    class FakeBrowser:
+        def __init__(self):
+            self._em = ""
+
+        def login_account(self, email_addr, password, **_kw):
+            self._em = email_addr
+            logins.append(email_addr)
+            return True, "ok"
+
+        def export_cookies(self):
+            ch = self._em[3]  # '1', '2', '3'
+            return [{"name": "aticket", "value": ch * 32, "domain": ".asus.com"}]
+
+        def close(self):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            self.items = {}
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", ""), "account": kw.get("account", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {
+                "acc1@domain.example": {"password": "pw1", "status": "active"},
+                "acc2@domain.example": {"password": "pw2", "status": "active"},
+                "acc3@domain.example": {"password": "pw3", "status": "active"},
+                "acc4@domain.example": {"password": "pw4", "status": "active"},
+            },
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        session_cache=scache,
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry(f"SN_RR_{i}", "GA403UI", f"000{i}") for i in range(1, 7)]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="o.csv",
+        report_path="r.csv",
+        eligible_subs={"GA403UI": "plus"},
+        device_delay=0,
+        account_pool_size=3,
+    )
+    assert rc == 0
+    # Only 3 logins total for 6 devices, rotating round-robin acc1 -> acc2 -> acc3 -> acc1 -> acc2 -> acc3
+    assert logins == ["acc1@domain.example", "acc2@domain.example", "acc3@domain.example"]
+    assert redeems == [
+        ("SN_RR_1", "acc1@domain.example"),
+        ("SN_RR_2", "acc2@domain.example"),
+        ("SN_RR_3", "acc3@domain.example"),
+        ("SN_RR_4", "acc1@domain.example"),
+        ("SN_RR_5", "acc2@domain.example"),
+        ("SN_RR_6", "acc3@domain.example"),
+    ]
+    for em in ("acc1@domain.example", "acc2@domain.example", "acc3@domain.example"):
+        assert scache.get(em).get("token")
+
+
+
 def test_other_account_status_removed_unblocked_and_dropped_in_redis_sync():
     from app.domain.models import DeviceStatus
     from app.domain.policies import apply_outcome_to_record, evaluate_device_eligibility

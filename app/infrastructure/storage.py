@@ -757,3 +757,9 @@ class JsonSessionCacheStore:
         if em and em in self.sessions:
             del self.sessions[em]
             self.save()
+
+    def mark_used(self, email_addr: str) -> None:
+        em = normalize_email(email_addr)
+        if em and em in self.sessions:
+            self.sessions[em]["last_used_ts"] = time.time()
+            self.save()

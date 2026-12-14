@@ -164,6 +164,7 @@ class ApiRedeemBatchService:
         # Per-run cache: email -> (member_token, cusid) so /Member/Token is only called once per account
         self._token_cache: Dict[str, Tuple[str, str]] = {}
         self._failed_accounts = set()
+        self._rr_account_idx = 0
 
     def _current_proxy_url(self) -> str:
         if self.proxy_controller is not None and self.proxy_controller.active:
@@ -200,6 +201,65 @@ class ApiRedeemBatchService:
         if tok and cid and exp > (time.time() + 60.0):
             return True
         return False
+
+    def _build_account_pool(self, pool_size: int) -> List[str]:
+        """Build up to pool_size active accounts, prioritizing accounts already cached in RAM or disk."""
+        target_n = max(1, int(pool_size or 1))
+        pool: List[str] = []
+        seen = set()
+
+        def _add(em: str) -> None:
+            norm = normalize_email(em)
+            if not norm or norm in seen or norm in self._failed_accounts:
+                return
+            seen.add(norm)
+            pool.append(norm)
+
+        # 1. Accounts already warm in RAM
+        for em in self._token_cache.keys():
+            _add(em)
+            if len(pool) >= target_n:
+                return pool
+
+        # 2. Active accounts with disk cache (ordered by oldest last_used_ts for cross-run fairness)
+        if self.session_cache is not None:
+            cached_candidates = []
+            for em, rec in sorted((self.account_store.accounts or {}).items()):
+                norm = normalize_email(em)
+                if not norm or norm in seen or norm in self._failed_accounts:
+                    continue
+                if str((rec or {}).get("status") or "active").strip().lower() != "active":
+                    continue
+                srec = self.session_cache.get(norm) or {}
+                if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
+                    last_used = float(srec.get("last_used_ts") or srec.get("updated_ts") or 0.0)
+                    cached_candidates.append((last_used, norm))
+            cached_candidates.sort(key=lambda x: (x[0], x[1]))
+            for _ts, norm in cached_candidates:
+                _add(norm)
+                if len(pool) >= target_n:
+                    return pool
+
+        # 3. Fill remaining slots with active accounts that have a password
+        for em, rec in sorted((self.account_store.accounts or {}).items()):
+            norm = normalize_email(em)
+            if not norm or norm in seen or norm in self._failed_accounts:
+                continue
+            if str((rec or {}).get("status") or "active").strip().lower() != "active":
+                continue
+            if self._resolve_password(norm):
+                _add(norm)
+                if len(pool) >= target_n:
+                    return pool
+        return pool
+
+    def _next_round_robin_account(self, pool_size: int) -> str:
+        pool = self._build_account_pool(pool_size)
+        if not pool:
+            return ""
+        chosen = pool[self._rr_account_idx % len(pool)]
+        self._rr_account_idx += 1
+        return chosen
 
     def _pick_reusable_account(self, preferred_account: str = "") -> str:
         pref = normalize_email(preferred_account)
@@ -459,6 +519,7 @@ class ApiRedeemBatchService:
         skip_ineligible: bool = True,
         account: str = "",
         use_owner_account: bool = False,
+        account_pool_size: int = 1,
     ) -> int:
         if self.coordinator is not None and self.coordinator.active:
             scope = [normalize_sn(d.sn) for d in (devices or all_devices) if normalize_sn(d.sn)]
@@ -508,10 +569,16 @@ class ApiRedeemBatchService:
 
                 state_owner = normalize_email(self.state_store.get(sn).get("account") or "")
                 forced_acc = normalize_email(account)
+                rr_pool_size = max(1, int(account_pool_size or 1))
+                use_rr_pool = (not forced_acc) and (not use_owner_account) and (rr_pool_size > 1)
                 if forced_acc:
                     owner = forced_acc
                 elif use_owner_account:
                     owner = state_owner
+                elif use_rr_pool:
+                    # Pre-check that at least one active account exists; actual round-robin pick happens at RedeemState=1
+                    pool_check = self._build_account_pool(rr_pool_size)
+                    owner = pool_check[0] if pool_check else ""
                 else:
                     # Direct single-account mode (no RegProduct required):
                     # reuse already-cached token account first, else device's owner if present,
@@ -613,6 +680,15 @@ class ApiRedeemBatchService:
                         self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
                         continue
 
+                    if use_rr_pool:
+                        rr_owner = self._next_round_robin_account(rr_pool_size)
+                        if rr_owner:
+                            owner = rr_owner
+                            self.logger.log(
+                                "[API-REDEEM] Round-robin account -> '%s' (pool=%d) cho SN=%s."
+                                % (owner, rr_pool_size, sn)
+                            )
+
                     # Lock owner account across VMs only when Camoufox login / IMAP OTP is needed
                     used_cached_token = self._has_usable_cached_session(owner)
                     if self.coordinator is not None and self.coordinator.active and not used_cached_token:
@@ -669,6 +745,9 @@ class ApiRedeemBatchService:
                                 break
                             continue
                         break
+
+                    if self.session_cache is not None and hasattr(self.session_cache, "mark_used"):
+                        self.session_cache.mark_used(owner)
 
                     r_json = redeem_res.get("json")
                     link = _find_offer_url(r_json) or _find_offer_url(redeem_res.get("raw") or "")

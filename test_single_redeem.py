@@ -64,27 +64,38 @@ def _pick_account(
     pw_arg: str,
     default_pw: str,
     session_cache=None,
+    pool_size: int = 3,
 ) -> Tuple[str, str]:
     target = normalize_email(email_arg)
     if target:
         rec = acc_store.accounts.get(target) or {}
         pw = (pw_arg or rec.get("password") or default_pw or "").strip()
         return target, pw
-    if session_cache is not None:
-        for em, rec in sorted(acc_store.accounts.items()):
-            if (rec.get("status") or "active").lower() != "active":
-                continue
-            srec = session_cache.get(em) or {}
-            if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
-                pw = (pw_arg or rec.get("password") or default_pw or "").strip()
-                return normalize_email(em), pw
+
+    target_n = max(1, int(pool_size or 1))
+    active_list = []
     for em, rec in sorted(acc_store.accounts.items()):
         if (rec.get("status") or "active").lower() != "active":
             continue
         pw = (pw_arg or rec.get("password") or default_pw or "").strip()
         if em and pw:
-            return normalize_email(em), pw
-    return "", ""
+            active_list.append((normalize_email(em), pw))
+    if not active_list:
+        return "", ""
+
+    pool = active_list[:target_n]
+    if session_cache is not None:
+        # Round-robin across the pool: pick an uncached slot first to warm up the pool,
+        # otherwise pick the account with the oldest last_used_ts.
+        ranked = []
+        for em, pw in pool:
+            srec = session_cache.get(em) or {}
+            has_cache = bool((srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16)
+            last_used = float(srec.get("last_used_ts") or srec.get("updated_ts") or 0.0) if has_cache else -1.0
+            ranked.append((last_used, em, pw))
+        ranked.sort(key=lambda x: (x[0], x[1]))
+        return ranked[0][1], ranked[0][2]
+    return pool[0][0], pool[0][1]
 
 
 def main(argv=None) -> int:
@@ -101,7 +112,8 @@ def main(argv=None) -> int:
     ap.add_argument("--sn", required=True, help="Serial Number can test")
     ap.add_argument("--model", required=True, help="Model may (vd: GA403UI, X1407QA)")
     ap.add_argument("--cn", required=True, help="Check Number 4 ky tu")
-    ap.add_argument("--account", default="", help="Email tai khoan ASUS trong accounts.json (bo trong = lay tai khoan active dau tien)")
+    ap.add_argument("--account", default="", help="Email tai khoan ASUS trong accounts.json (bo trong = xoay vong round-robin trong pool)")
+    ap.add_argument("--account-pool-size", type=int, default=3, help="So tai khoan cache & xoay vong round-robin (mac dinh: 3)")
     ap.add_argument("--password", default="", help="Mat khau tai khoan ASUS (neu khong co trong accounts.json)")
     ap.add_argument("--event-key", default="", help="Ep EventKey (bo trong = tu lay tu ActivityList)")
     ap.add_argument("--probe-only", action="store_true", help="Chi goi ActivityList, khong login / khong goi Redeem")
@@ -212,7 +224,12 @@ def main(argv=None) -> int:
         session_cache = None if a.no_session_cache else JsonSessionCacheStore(a.session_cache)
         acc_store = JsonAccountStore(a.accounts_file)
         email_addr, password = _pick_account(
-            acc_store, a.account, a.password, otp_cfg.default_account_password, session_cache=session_cache
+            acc_store,
+            a.account,
+            a.password,
+            otp_cfg.default_account_password,
+            session_cache=session_cache,
+            pool_size=a.account_pool_size,
         )
         if not email_addr:
             logger.log("[ERR] Khong tim thay tai khoan hop le trong accounts.json (hay truyen --account va --password).")
@@ -351,6 +368,9 @@ def main(argv=None) -> int:
                     email=email_addr,
                     proxy_url=proxy_url,
                 )
+
+        if session_cache is not None:
+            session_cache.mark_used(email_addr)
         r_json = r_res.get("json")
         link = _find_offer_url(r_json) or _find_offer_url(r_res.get("raw") or "")
         r_code = r_json.get("Result") if isinstance(r_json, dict) else None
