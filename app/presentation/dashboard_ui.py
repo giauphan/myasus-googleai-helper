@@ -108,6 +108,10 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   .b-redeemed { background: rgba(16,185,129,0.2); color: #6ee7b7; }
   .b-retry_later, .b-wait_24h, .b-registered { background: rgba(245,158,11,0.2); color: #fcd34d; }
   .b-invalid_cn, .b-invalid_sn { background: rgba(239,68,68,0.2); color: #fca5a5; }
+  tr.offer-used td { opacity: 0.55; }
+  tr.offer-used td a { text-decoration: line-through; }
+  .b-used { background: rgba(139,155,180,0.22); color: #9fb0c9; }
+  .b-unused { background: rgba(16,185,129,0.2); color: #6ee7b7; }
   .b-no_offer, .b-other_account, .b-unprocessed, .b-ineligible { background: rgba(139,155,180,0.18); color: #9fb0c9; }
 
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 16px; }
@@ -167,12 +171,17 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           <option value="pro">Chi Pro</option>
           <option value="plus">Chi Plus</option>
         </select>
+        <select id="offerUsedFilter" onchange="renderOffers()">
+          <option value="all">Tat ca trang thai</option>
+          <option value="unused">Chua dung</option>
+          <option value="used">Da dung</option>
+        </select>
         <button class="primary" onclick="copyAllOffers()">Copy tat ca link dang loc</button>
         <button onclick="window.location='/api/offers/export.csv'">Tai CSV</button>
       </div>
       <div class="table-wrap">
         <table>
-          <thead><tr><th>#</th><th>Thoi gian</th><th>SN</th><th>Model</th><th>Goi</th><th>Link Offer</th><th>Tai khoan</th><th></th></tr></thead>
+          <thead><tr><th>#</th><th>Thoi gian</th><th>SN</th><th>Model</th><th>Goi</th><th>Trang thai</th><th>Link Offer</th><th>Tai khoan</th><th>Thao tac</th></tr></thead>
           <tbody id="offersBody"></tbody>
         </table>
       </div>
@@ -342,8 +351,9 @@ async function loadOverview() {
     const c = DATA.counts || {};
     document.getElementById('kTotal').textContent = DATA.total_devices;
     document.getElementById('kSource').textContent = DATA.redis_connected ? 'Nguon: Redis + Local' : 'Nguon: Local';
+    const ou = DATA.offer_used_counts || {};
     document.getElementById('kRedeemed').textContent = DATA.offers.length;
-    document.getElementById('kTiers').textContent = `Pro: ${DATA.offer_tiers.pro || 0} | Plus: ${DATA.offer_tiers.plus || 0}`;
+    document.getElementById('kTiers').textContent = `Pro: ${DATA.offer_tiers.pro || 0} | Plus: ${DATA.offer_tiers.plus || 0} | Chua dung: ${ou.unused || 0}`;
     document.getElementById('kRetry').textContent = (c.retry_later || 0) + (c.wait_24h || 0);
     document.getElementById('kUnproc').textContent = 'Chua chay: ' + (c.unprocessed || 0);
     document.getElementById('kInvalid').textContent = (c.invalid_cn || 0) + (c.invalid_sn || 0);
@@ -366,8 +376,11 @@ function getFilteredOffers() {
   if (!DATA) return [];
   const q = (document.getElementById('offerSearch').value || '').trim().toLowerCase();
   const tier = document.getElementById('offerTier').value;
+  const usedF = document.getElementById('offerUsedFilter').value;
   return DATA.offers.filter(o => {
     if (tier !== 'all' && o.sub !== tier) return false;
+    if (usedF === 'used' && !o.used) return false;
+    if (usedF === 'unused' && o.used) return false;
     if (!q) return true;
     return (o.sn + ' ' + o.model + ' ' + o.link + ' ' + o.account).toLowerCase().includes(q);
   });
@@ -377,17 +390,37 @@ function renderOffers() {
   const rows = getFilteredOffers();
   const tb = document.getElementById('offersBody');
   tb.innerHTML = rows.map((o, i) => `
-    <tr>
+    <tr class="${o.used ? 'offer-used' : ''}">
       <td>${i + 1}</td>
       <td class="mono">${esc(o.time)}</td>
       <td class="mono">${esc(o.sn)}</td>
       <td>${esc(o.model)}</td>
       <td><span class="badge b-${esc(o.sub)}">${esc(o.sub)}</span></td>
+      <td>${o.used
+        ? `<span class="badge b-used" title="${esc(o.used_at || '')}">Da dung</span>`
+        : '<span class="badge b-unused">Chua dung</span>'}</td>
       <td class="mono"><a href="${esc(o.link)}" target="_blank" rel="noopener">${esc(o.link)}</a></td>
       <td class="mono">${esc(o.account)}</td>
-      <td><button class="sm" onclick="copyText('${esc(o.link)}')">Copy</button></td>
+      <td>
+        <button class="sm" onclick="copyText('${esc(o.link)}')">Copy</button>
+        <button class="sm ${o.used ? '' : 'primary'}" onclick="toggleOfferUsed('${esc(o.sn)}', ${!o.used})">${o.used ? 'Bo danh dau' : 'Da dung'}</button>
+      </td>
     </tr>
-  `).join('') || '<tr><td colspan="8" style="color:var(--muted);">Khong co offer phu hop.</td></tr>';
+  `).join('') || '<tr><td colspan="9" style="color:var(--muted);">Khong co offer phu hop.</td></tr>';
+}
+
+async function toggleOfferUsed(sn, nextUsed) {
+  const res = await fetch('/api/offers/mark-used', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({sn, used: !!nextUsed})
+  });
+  const j = await res.json();
+  if (j.ok) {
+    toast(nextUsed ? `Da danh dau ${sn} = Da dung (synced Redis)` : `Da bo danh dau ${sn}`);
+    loadOverview();
+  } else {
+    toast('Loi: ' + (j.error || 'unknown'));
+  }
 }
 
 function copyText(txt) {

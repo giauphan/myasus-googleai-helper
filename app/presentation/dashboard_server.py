@@ -202,6 +202,7 @@ class DashboardBackend:
             all_sns = sorted(set(dev_map.keys()) | set(state_map.keys()))
             counts = Counter()
             offer_tiers = Counter()
+            offer_used_counts = Counter()
             offers = []
             devices = []
 
@@ -231,7 +232,10 @@ class DashboardBackend:
                 })
                 if status == "redeemed" or link:
                     eff_sub = (r.get("sub") or tier or "plus").lower()
+                    is_used = bool(r.get("offer_used"))
+                    used_at = str(r.get("offer_used_at") or "").strip()
                     offer_tiers[eff_sub] += 1
+                    offer_used_counts["used" if is_used else "unused"] += 1
                     offers.append({
                         "time": ts,
                         "sn": sn,
@@ -239,6 +243,8 @@ class DashboardBackend:
                         "sub": eff_sub,
                         "link": link,
                         "account": acc,
+                        "used": is_used,
+                        "used_at": used_at,
                     })
 
             offers.sort(key=lambda x: (x["time"], x["sn"]), reverse=True)
@@ -285,6 +291,7 @@ class DashboardBackend:
                 "total_devices": len(all_sns),
                 "counts": dict(counts),
                 "offer_tiers": dict(offer_tiers),
+                "offer_used_counts": dict(offer_used_counts),
                 "offers": offers,
                 "devices": devices,
                 "sessions": sessions_out,
@@ -300,10 +307,46 @@ class DashboardBackend:
         ov = self.get_overview()
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(["time", "sn", "model", "sub", "link", "account"])
+        w.writerow(["time", "sn", "model", "sub", "used", "used_at", "link", "account"])
         for o in ov["offers"]:
-            w.writerow([o["time"], o["sn"], o["model"], o["sub"], o["link"], o["account"]])
+            w.writerow([o["time"], o["sn"], o["model"], o["sub"], "yes" if o.get("used") else "no", o.get("used_at") or "", o["link"], o["account"]])
         return buf.getvalue()
+
+    def mark_offer_used(self, sn: str, used: bool) -> dict:
+        norm_sn = normalize_sn(sn)
+        if not norm_sn:
+            return {"ok": False, "error": "SN khong duoc rong"}
+        with self._lock:
+            st = JsonDeviceStateStore(self.state_path)
+            coord = self._connect_redis()
+            rec = dict(st.get(norm_sn) or {})
+            if coord is not None:
+                try:
+                    remote_all = coord.pull_all_state()
+                    if norm_sn in remote_all:
+                        rec = dict(remote_all[norm_sn])
+                except Exception:
+                    pass
+            if not rec:
+                if coord is not None:
+                    coord.close()
+                return {"ok": False, "error": f"Khong tim thay SN {norm_sn}"}
+            now_str = time.strftime("%Y-%m-%d %H:%M:%S")
+            rec["offer_used"] = bool(used)
+            if used:
+                rec["offer_used_at"] = now_str
+            else:
+                rec.pop("offer_used_at", None)
+            rec["updated_at"] = now_str
+            rec["updated_ts"] = time.time()
+            st.items[norm_sn] = rec
+            st.save()
+            if coord is not None:
+                try:
+                    coord.publish_device_outcome(norm_sn, rec)
+                finally:
+                    coord.close()
+            return {"ok": True, "sn": norm_sn, "used": bool(used), "used_at": rec.get("offer_used_at", "")}
 
     def add_devices(self, csv_text: str) -> dict:
         parsed, skipped_no_cn = parse_devices_csv_text(csv_text)
@@ -601,6 +644,9 @@ def _make_handler(backend: DashboardBackend):
                 return
             if path == "/api/devices/delete":
                 self._send_json(backend.delete_device(str(body.get("sn") or "")))
+                return
+            if path == "/api/offers/mark-used":
+                self._send_json(backend.mark_offer_used(str(body.get("sn") or ""), bool(body.get("used", True))))
                 return
             if path == "/api/sessions/invalidate":
                 self._send_json(backend.invalidate_session(str(body.get("email") or "")))
