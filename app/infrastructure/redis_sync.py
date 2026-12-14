@@ -226,11 +226,25 @@ class Resp2RedisClient:
             args.append(v)
         return int(self.execute(*args) or 0)
 
+    def hdel_fields(self, key: str, fields: List[str]) -> int:
+        flds = [f for f in fields if f]
+        if not flds:
+            return 0
+        deleted = 0
+        for i in range(0, len(flds), 200):
+            chunk = flds[i : i + 200]
+            deleted += int(self.execute("HDEL", key, *chunk) or 0)
+        return deleted
+
 
 def _merge_device_records(local_rec: Optional[dict], remote_rec: Optional[dict]) -> dict:
     """Merge local and remote device_state records safely (redeemed always wins)."""
     l_rec = dict(local_rec or {})
     r_rec = dict(remote_rec or {})
+    if (l_rec.get("status") or "").strip().lower() == "other_account":
+        l_rec = {}
+    if (r_rec.get("status") or "").strip().lower() == "other_account":
+        r_rec = {}
     if not l_rec:
         return r_rec
     if not r_rec:
@@ -353,6 +367,7 @@ class RedisCoordinator:
 
         merged: Dict[str, dict] = dict(local_items) if scope is not None else {}
         to_push: Dict[str, str] = {}
+        to_delete: List[str] = []
         all_sns = (set(local_items.keys()) | set(remote_items.keys())) if scope is None else scope
         for sn in all_sns:
             l_rec = local_items.get(sn)
@@ -360,9 +375,18 @@ class RedisCoordinator:
             m_rec = _merge_device_records(l_rec, r_rec)
             if m_rec:
                 merged[sn] = m_rec
+            else:
+                merged.pop(sn, None)
+                if isinstance(r_rec, dict) and (r_rec.get("status") or "").strip().lower() == "other_account":
+                    to_delete.append(sn)
             if m_rec and m_rec != r_rec:
                 to_push[sn] = json.dumps(m_rec, ensure_ascii=False)
 
+        if to_delete:
+            try:
+                self._client.hdel_fields(self.state_hash_key, to_delete)
+            except Exception as exc:
+                self._log("[REDIS] State sync purge warning: %s" % exc)
         if to_push:
             try:
                 self._client.hmset_fields(self.state_hash_key, to_push)
@@ -442,6 +466,8 @@ class RedisCoordinator:
 
     def publish_device_outcome(self, sn: str, record: dict) -> None:
         if not self._active or not isinstance(record, dict):
+            return
+        if (record.get("status") or "").strip().lower() == "other_account":
             return
         norm_sn = (sn or "").strip().upper()
         if not norm_sn:

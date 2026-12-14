@@ -1407,6 +1407,38 @@ def test_api_redeem_refreshes_stale_cache_on_http_401(tmp_path):
     assert scache.get("stale@domain.example")["token"] == "fresh.jwt.tok99999"
 
 
+def test_other_account_status_removed_unblocked_and_dropped_in_redis_sync():
+    from app.domain.models import DeviceStatus
+    from app.domain.policies import apply_outcome_to_record, evaluate_device_eligibility
+    from app.infrastructure.redis_sync import _merge_device_records
+
+    assert not hasattr(DeviceStatus, "OTHER_ACCOUNT")
+
+    should_run, _why = evaluate_device_eligibility(
+        {"status": "other_account", "registered": False},
+        "1234",
+    )
+    assert should_run is True
+
+    out = apply_outcome_to_record(
+        {},
+        sn="SN_LEGACY",
+        model="GA403UI",
+        cn="1234",
+        sub="pro",
+        events=["OTHER_ACCOUNT"],
+        message="already registered",
+    )
+    assert out.get("status") != "other_account"
+
+    assert _merge_device_records({"status": "other_account"}, None) == {}
+    assert _merge_device_records(None, {"status": "other_account"}) == {}
+    assert _merge_device_records(
+        {"status": "other_account", "updated_ts": 999999},
+        {"status": "registered", "updated_ts": 100},
+    )["status"] == "registered"
+
+
 
 
 

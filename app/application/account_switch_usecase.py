@@ -478,9 +478,6 @@ class AccountSwitcher:
         if owner:
             return self._switch_to_owner(sn, owner, cur, max_per_account=max_per_account, dry_run=dry_run)
 
-        if srec.get("status") == DeviceStatus.OTHER_ACCOUNT:
-            return cur, True
-
         if (
             max_per_account > 0
             and cur

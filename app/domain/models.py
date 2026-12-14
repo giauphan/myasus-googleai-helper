@@ -16,7 +16,6 @@ class DeviceStatus:
     REDEEMED = "redeemed"
     WAIT_24H = "wait_24h"
     INVALID_CN = "invalid_cn"
-    OTHER_ACCOUNT = "other_account"
     NO_OFFER = "no_offer"
     RETRY_LATER = "retry_later"
 

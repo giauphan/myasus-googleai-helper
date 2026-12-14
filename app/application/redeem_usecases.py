@@ -142,7 +142,7 @@ class RedeemBatchService:
                 self.logger.log("写入输出文件失败：%s" % e)
 
         if sn and not opts.dry_run:
-            rec_acc = resolved_acc if "OTHER_ACCOUNT" not in ev_set else ""
+            rec_acc = resolved_acc
             self.state_store.record_outcome(
                 sn=sn,
                 model=sub_key,

@@ -69,7 +69,6 @@ def add_products_batch(
     skip_statuses = {
         DeviceStatus.REGISTERED,
         DeviceStatus.REDEEMED,
-        DeviceStatus.OTHER_ACCOUNT,
         DeviceStatus.WAIT_24H,
         DeviceStatus.INVALID_CN,
         DeviceStatus.NO_OFFER,
@@ -257,18 +256,8 @@ def add_products_batch(
                 registered_cnt += 1
                 _say(f"[OK] Da dang ky {sn} vao {cur_acc_email} ({detail}).")
             elif outcome == "OTHER_ACCOUNT":
-                rec_out = state_store.record_outcome(
-                    sn=sn,
-                    model=dev.model,
-                    cn=dev.cn,
-                    sub=sub_tier,
-                    events=["OTHER_ACCOUNT"],
-                    message=detail,
-                )
-                if coordinator is not None and coordinator.active and rec_out:
-                    coordinator.publish_device_outcome(sn, rec_out)
                 other_cnt += 1
-                _say(f"[SKIP] {sn} da thuoc tai khoan khac ({detail}).")
+                _say(f"[SKIP] {sn} da thuoc tai khoan khac ({detail}) - khong luu status other_account.")
             elif outcome == "INVALID_CN":
                 rec_out = state_store.record_outcome(
                     sn=sn,

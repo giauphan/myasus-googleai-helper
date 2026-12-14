@@ -60,7 +60,7 @@ def apply_outcome_to_record(
         out["sub"] = sub
     ev_set = set(events or [])
     clean_acc = normalize_email(account)
-    if clean_acc and "@" in clean_acc and "OTHER_ACCOUNT" not in ev_set:
+    if clean_acc and "@" in clean_acc:
         out["account"] = clean_acc
     out["updated_at"] = now_str
     clean_msg = " ".join((message or "").split())[:220]
@@ -95,12 +95,6 @@ def apply_outcome_to_record(
         out["status"] = DeviceStatus.INVALID_CN
         out["failed_cn"] = cn
         out["message"] = clean_msg or ("invalid CN: %s" % cn)
-    elif "OTHER_ACCOUNT" in ev_set:
-        out["registered"] = False
-        out["status"] = DeviceStatus.OTHER_ACCOUNT
-        if clean_acc and normalize_email(out.get("account") or "") == clean_acc:
-            out.pop("account", None)
-        out["message"] = clean_msg or "registered to another account"
     elif "NO_OFFER" in ev_set:
         out["status"] = DeviceStatus.NO_OFFER
         out["message"] = clean_msg or "no Google AI offer"
@@ -171,9 +165,6 @@ def evaluate_device_eligibility(
                 rem_h, rec.get("wait_until", "-"))
         return True, "24h cooldown finished; ready to claim"
 
-    if status == DeviceStatus.OTHER_ACCOUNT:
-        return False, "registered to another account"
-
     if status == DeviceStatus.INVALID_CN:
         if cn and cn == rec.get("failed_cn"):
             return False, "CN %s previously marked invalid" % cn
@@ -198,8 +189,6 @@ def short_status_message(rec: dict) -> str:
     if st == DeviceStatus.WAIT_24H:
         until = rec.get("wait_until") or "-"
         return "wait 24h until %s%s" % (until, acc_note)
-    if st == DeviceStatus.OTHER_ACCOUNT:
-        return msg or "registered to another account"
     if st == DeviceStatus.NO_OFFER:
         return msg or "no Google AI offer"
     if st == DeviceStatus.INVALID_CN:
@@ -353,8 +342,7 @@ def account_owns_device(accounts_map: dict, email_addr: str, sn: str, state_item
         return True
     if state_items:
         srec = state_items.get(key, {})
-        if srec.get("status") != DeviceStatus.OTHER_ACCOUNT:
-            return normalize_email(srec.get("account") or "") == norm
+        return normalize_email(srec.get("account") or "") == norm
     return False
 
 
