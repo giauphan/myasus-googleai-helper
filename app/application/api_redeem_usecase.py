@@ -164,6 +164,24 @@ class ApiRedeemBatchService:
             return self.default_password
         return ""
 
+    def _pick_reusable_account(self, preferred_account: str = "") -> str:
+        pref = normalize_email(preferred_account)
+        if pref:
+            return pref
+        for cached_em in self._token_cache.keys():
+            if cached_em and cached_em not in self._failed_accounts:
+                return cached_em
+        for em, rec in sorted((self.account_store.accounts or {}).items()):
+            norm = normalize_email(em)
+            if not norm or norm in self._failed_accounts:
+                continue
+            status = str((rec or {}).get("status") or "active").strip().lower()
+            if status != "active":
+                continue
+            if self._resolve_password(norm):
+                return norm
+        return ""
+
     def _acquire_member_token(self, email_addr: str, *, retries: int = 2) -> Tuple[str, str, str]:
         """Log into ASUS SSO via Camoufox, grab aticket cookie, exchange /Member/Token. Returns (token, cusid, err)."""
         norm = normalize_email(email_addr)
@@ -311,6 +329,8 @@ class ApiRedeemBatchService:
         only_retry: bool = False,
         force_retry: bool = False,
         skip_ineligible: bool = True,
+        account: str = "",
+        use_owner_account: bool = False,
     ) -> int:
         if self.coordinator is not None and self.coordinator.active:
             scope = [normalize_sn(d.sn) for d in (devices or all_devices) if normalize_sn(d.sn)]
@@ -358,10 +378,35 @@ class ApiRedeemBatchService:
                     skip_count += 1
                     continue
 
-                owner = normalize_email(self.state_store.get(sn).get("account") or "")
+                state_owner = normalize_email(self.state_store.get(sn).get("account") or "")
+                forced_acc = normalize_email(account)
+                if forced_acc:
+                    owner = forced_acc
+                elif use_owner_account:
+                    owner = state_owner
+                else:
+                    # Direct single-account mode (no RegProduct required):
+                    # reuse already-cached token account first, else device's owner if present,
+                    # else first active account from accounts.json.
+                    cached_acc = next(
+                        (em for em in self._token_cache.keys() if em and em not in self._failed_accounts),
+                        "",
+                    )
+                    if cached_acc:
+                        owner = cached_acc
+                    elif state_owner and state_owner not in self._failed_accounts and self._resolve_password(state_owner):
+                        owner = state_owner
+                    else:
+                        owner = self._pick_reusable_account()
+
                 if not probe_only and not owner:
-                    self.logger.log("--- [%d/%d] SKIP SN=%s: chua co tai khoan so huu trong state (chay --add-products truoc) ---" % (
-                        idx, len(batch_devices), sn))
+                    msg_skip = (
+                        "chua co tai khoan so huu trong state (chay --add-products truoc)"
+                        if use_owner_account
+                        else "khong tim thay tai khoan ASUS hop le trong accounts.json"
+                    )
+                    self.logger.log("--- [%d/%d] SKIP SN=%s: %s ---" % (
+                        idx, len(batch_devices), sn, msg_skip))
                     skip_count += 1
                     continue
 
@@ -440,8 +485,8 @@ class ApiRedeemBatchService:
                         self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
                         continue
 
-                    # Lock owner account across VMs before Camoufox login / IMAP OTP / Redeem
-                    if self.coordinator is not None and self.coordinator.active:
+                    # Lock owner account across VMs only when Camoufox login / IMAP OTP is needed
+                    if self.coordinator is not None and self.coordinator.active and owner not in self._token_cache:
                         claim_acc_fn = getattr(self.coordinator, "try_claim_account", None)
                         if callable(claim_acc_fn):
                             if not claim_acc_fn(owner):

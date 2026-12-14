@@ -7,8 +7,8 @@ import re
 import sys
 
 from app.application.api_redeem_usecase import ApiRedeemBatchService
-from app.domain.models import DEFAULT_MAX_DEVICES
-from app.domain.policies import resolve_model_sub
+from app.domain.models import DEFAULT_MAX_DEVICES, DeviceEntry
+from app.domain.policies import normalize_sn, resolve_model_sub
 from app.infrastructure.asus_products_api import AsusProductsApiClient
 from app.infrastructure.camoufox_signup import DEFAULT_ASUS_PRODUCT_REG_URL, TW_ASUS_PRODUCT_REG_URL
 from app.infrastructure.gmail_imap import GmailImapOtpProvider
@@ -58,6 +58,11 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
     ap.add_argument("--report-csv", default=default_report, help="File CSV bao cao trang thai")
     ap.add_argument("--state-file", default=default_state, help="File cache trang thai (device_state.json)")
     ap.add_argument("--accounts-file", default=default_accounts, help="File tai khoan ASUS (accounts.json)")
+    ap.add_argument("--account", default="", help="Ep dung 1 tai khoan ASUS duy nhat cho ca phien (khong can --add-products)")
+    ap.add_argument("--use-owner-account", action="store_true", help="Bat buoc dung dung tai khoan chu so huu trong state (bo qua SN chua add)")
+    ap.add_argument("--sn", default="", help="Chay le 1 SN truc tiep (dung kem --model va --cn)")
+    ap.add_argument("--model", default="", help="Model may khi dung --sn")
+    ap.add_argument("--cn", default="", help="Check Number 4 ky tu khi dung --sn")
     ap.add_argument("--gmail-config", default=default_gmail, help="File cau hinh Gmail IMAP / Proxy / Redis (accounts_config.json)")
     ap.add_argument("--kv", default=default_kv, help="File config/kv_extract.json (chay python .\\extract_kv.py de trich tu MyASUS)")
     ap.add_argument("--tw", action="store_true", help="Dung trang dang nhap ASUS Taiwan cho Camoufox")
@@ -110,7 +115,15 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
         redis_coord.connect()
 
     try:
-        if a.redis_only:
+        if a.sn:
+            one_sn = normalize_sn(a.sn)
+            one_model = (a.model or "").strip().upper()
+            one_cn = (a.cn or "").strip().upper()
+            if not one_sn or not one_model or not one_cn:
+                logger.log("Khi dung --sn can truyen du --sn, --model va --cn.")
+                return 2
+            all_devices = [DeviceEntry(sn=one_sn, model=one_model, cn=one_cn)]
+        elif a.redis_only:
             if redis_coord is None or not redis_coord.active:
                 logger.log("--redis-only can ket noi Redis.")
                 return 2
@@ -194,6 +207,8 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
             only_retry=a.only_retry,
             force_retry=a.force_retry,
             skip_ineligible=(not a.no_skip_ineligible),
+            account=a.account,
+            use_owner_account=a.use_owner_account,
         )
     finally:
         if redis_coord is not None:

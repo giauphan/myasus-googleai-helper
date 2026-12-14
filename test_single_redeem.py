@@ -1,0 +1,304 @@
+# -*- coding: utf-8 -*-
+"""Standalone single-SN direct API redeem script (skips ProductApi/RegProduct; syncs state/offer to local + Redis).
+
+Usage example:
+  python .\\test_single_redeem.py --sn YOUR_SN --model GA403UI --cn ABCD --tw --proxy-guard --proxy-pool static_ip --proxy-country US
+"""
+
+import argparse
+import json
+import os
+import sys
+from typing import Tuple
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+if HERE not in sys.path:
+    sys.path.insert(0, HERE)
+
+from app.application.api_redeem_usecase import (
+    EVENT_PLUS,
+    EVENT_PRO,
+    _extract_member_token,
+    _find_offer_url,
+    _pick_google_ai_event_detail,
+)
+from app.domain.models import DeviceEntry, DeviceStatus
+from app.domain.policies import extract_cusid_from_login_info, normalize_email, normalize_sn
+from app.infrastructure.camoufox_signup import DEFAULT_ASUS_PRODUCT_REG_URL, TW_ASUS_PRODUCT_REG_URL
+from app.infrastructure.gmail_imap import GmailImapOtpProvider
+from app.infrastructure.myasus_api_client import MyAsusRedeemApiClient
+from app.infrastructure.storage import (
+    CsvAndXlsxOfferStore,
+    FileLogger,
+    JsonAccountStore,
+    JsonDeviceStateStore,
+    load_dotenv,
+    load_otp_config,
+    resolve_config_path,
+)
+from app.presentation.cli_bootstrap import (
+    add_proxy_cli_arguments,
+    build_camoufox_driver,
+    build_proxy_controller_from_args,
+    build_redis_coordinator_from_args,
+)
+
+
+def _extract_aticket(cookies) -> str:
+    for c in cookies or []:
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip().lower()
+        val = str(c.get("value") or "").strip()
+        if name == "aticket" and len(val) >= 16:
+            return val
+    return ""
+
+
+def _pick_account(acc_store: JsonAccountStore, email_arg: str, pw_arg: str, default_pw: str) -> Tuple[str, str]:
+    target = normalize_email(email_arg)
+    if target:
+        rec = acc_store.accounts.get(target) or {}
+        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
+        return target, pw
+    for em, rec in sorted(acc_store.accounts.items()):
+        if (rec.get("status") or "active").lower() != "active":
+            continue
+        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
+        if em and pw:
+            return normalize_email(em), pw
+    return "", ""
+
+
+def main(argv=None) -> int:
+    try:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+    load_dotenv(os.path.join(HERE, "config", ".env"))
+    load_dotenv(os.path.join(HERE, ".env"))
+
+    ap = argparse.ArgumentParser(
+        description="Redeem truc tiep 1 SN qua /ActivityList -> /Member/Token -> /Redeem (KHONG goi RegProduct, CO luu CSV/state va dong bo Redis)."
+    )
+    ap.add_argument("--sn", required=True, help="Serial Number can test")
+    ap.add_argument("--model", required=True, help="Model may (vd: GA403UI, X1407QA)")
+    ap.add_argument("--cn", required=True, help="Check Number 4 ky tu")
+    ap.add_argument("--account", default="", help="Email tai khoan ASUS trong accounts.json (bo trong = lay tai khoan active dau tien)")
+    ap.add_argument("--password", default="", help="Mat khau tai khoan ASUS (neu khong co trong accounts.json)")
+    ap.add_argument("--event-key", default="", help="Ep EventKey (bo trong = tu lay tu ActivityList)")
+    ap.add_argument("--probe-only", action="store_true", help="Chi goi ActivityList, khong login / khong goi Redeem")
+    ap.add_argument("--tw", action="store_true", help="Dung trang dang nhap ASUS Taiwan cho Camoufox")
+    ap.add_argument("--headless", action="store_true", help="Chay Camoufox an")
+    ap.add_argument("--output", default=os.path.join(HERE, "asus-gemini", "asus subscriptuon gemini.csv"), help="File CSV luu link offer")
+    ap.add_argument("--state-file", default=os.path.join(HERE, "device_state.json"), help="File cache trang thai (device_state.json)")
+    ap.add_argument("--accounts-file", default=resolve_config_path(HERE, "accounts.json"))
+    ap.add_argument("--gmail-config", default=resolve_config_path(HERE, "accounts_config.json"))
+    ap.add_argument("--kv", default=resolve_config_path(HERE, "kv_extract.json"))
+    add_proxy_cli_arguments(ap, include_rotate_per_device=False)
+    ap.add_argument("--redis-url", default="", help="Upstash/Redis URL")
+    ap.add_argument("--redis-prefix", default="", help="Redis key prefix")
+    ap.add_argument("--worker-id", default="", help="Worker ID")
+    ap.add_argument("--no-redis", action="store_true", help="Tat dong bo Redis")
+    a = ap.parse_args(argv)
+
+    sn = normalize_sn(a.sn)
+    model = (a.model or "").strip().upper()
+    cn = (a.cn or "").strip().upper()
+
+    if not os.path.exists(a.kv):
+        print(f"[ERR] Thieu {a.kv}. Hay chay `python .\\extract_kv.py` truoc.")
+        return 2
+
+    logger = FileLogger(os.path.join(HERE, "logs", "test_single_redeem.log"))
+    otp_cfg = load_otp_config(a.gmail_config)
+    proxy_ctrl = build_proxy_controller_from_args(
+        a,
+        otp_cfg.proxy,
+        base_cfg_dir=HERE,
+        force_no_system_proxy=True,
+        logger=logger,
+    )
+    if proxy_ctrl is not None:
+        ok_p, p_det = proxy_ctrl.start_and_verify(check_sso=False)
+        if not ok_p:
+            logger.log(f"[PROXY] Pre-flight check FAILED ({p_det}) -> chay direct.")
+            proxy_ctrl = None
+
+    proxy_url = proxy_ctrl.local_proxy_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+    redis_coord = build_redis_coordinator_from_args(a, otp_cfg.redis, logger=logger)
+    if redis_coord is not None:
+        redis_coord.connect()
+
+    state_store = JsonDeviceStateStore(a.state_file)
+    offer_store = CsvAndXlsxOfferStore(logger=logger)
+    if redis_coord is not None and redis_coord.active:
+        remote = redis_coord.sync_state(state_store.items, only_sns=[sn])
+        if remote:
+            state_store.items.update(remote)
+            state_store.save()
+
+    api = MyAsusRedeemApiClient(kv_path=a.kv)
+    browser = None
+
+    def _sync_outcome(*, eff_sub: str, events_out, link_out: str = "", message: str = "", account_out: str = "") -> None:
+        rec_out = state_store.record_outcome(
+            sn=sn,
+            model=model,
+            cn=cn,
+            sub=eff_sub,
+            events=events_out,
+            link=link_out,
+            message=message,
+            account=account_out,
+        )
+        if redis_coord is not None and redis_coord.active:
+            redis_coord.push_devices([DeviceEntry(sn=sn, model=model, cn=cn)])
+            if rec_out:
+                redis_coord.publish_device_outcome(sn, rec_out)
+            logger.log(f"[REDIS] Da dong bo SN={sn} status={rec_out.get('status') if isinstance(rec_out, dict) else '-'} len Redis.")
+
+    try:
+        # Step 1: ActivityList probe
+        logger.log(f"[STEP 1] Probe ActivityList SN={sn} MODEL={model} ...")
+        probe_res = api.probe_activity(sn=sn, model=model, proxy_url=proxy_url)
+        probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
+        ev_key, redeem_state, req_time = _pick_google_ai_event_detail(probe_json)
+        logger.log(
+            f"[STEP 1] http={probe_res.get('http')} Result={probe_json.get('Result')} "
+            f"event={ev_key or '-'} RedeemState={redeem_state} RequestTime={req_time or '-'}"
+        )
+        logger.log("[STEP 1] raw=" + json.dumps(probe_json, ensure_ascii=False)[:400])
+
+        if a.probe_only:
+            return 0
+
+        if redeem_state in (2, 3, 4) and not a.event_key:
+            existing_st = (state_store.get(sn).get("status") or "").lower()
+            if existing_st != DeviceStatus.REDEEMED:
+                eff_sub_no = "pro" if ev_key == EVENT_PRO else ("plus" if ev_key == EVENT_PLUS else "")
+                req_part = f" RequestTime={req_time}" if req_time else ""
+                _sync_outcome(
+                    eff_sub=eff_sub_no,
+                    events_out=["NO_OFFER"],
+                    message=f"ActivityList RedeemState={redeem_state}{req_part}",
+                )
+
+        event_key = (a.event_key or ev_key or "").strip()
+        if not event_key:
+            logger.log("[ERR] Khong tim thay EventKey Google AI trong ActivityList (co the dung --event-key de ep).")
+            return 1
+
+        # Step 2: Camoufox login -> aticket
+        acc_store = JsonAccountStore(a.accounts_file)
+        email_addr, password = _pick_account(acc_store, a.account, a.password, otp_cfg.default_account_password)
+        if not email_addr or not password:
+            logger.log("[ERR] Khong tim thay tai khoan/mat khau hop le trong accounts.json (hay truyen --account va --password).")
+            return 2
+
+        otp_client = None
+        if otp_cfg.gmail_user and otp_cfg.gmail_app_password:
+            try:
+                otp_client = GmailImapOtpProvider.from_config(otp_cfg)
+            except Exception:
+                otp_client = None
+        login_url = TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL
+        logger.log(f"[STEP 2] Camoufox login '{email_addr}' (khong goi RegProduct) ...")
+        browser = build_camoufox_driver(
+            headless=bool(a.headless),
+            proxy_controller=proxy_ctrl,
+            logger=logger,
+        )
+        ok_b, det_b = browser.login_account(
+            email_addr,
+            password,
+            login_url=login_url,
+            otp_client=otp_client,
+            otp_timeout_sec=120.0,
+            otp_poll_interval=3.0,
+        )
+        if not ok_b:
+            logger.log(f"[ERR] Camoufox login that bai: {det_b}")
+            return 1
+
+        cookies = browser.export_cookies()
+        aticket = _extract_aticket(cookies)
+        if not aticket:
+            logger.log("[ERR] Dang nhap OK nhung khong lay duoc cookie aticket.")
+            return 1
+
+        # Step 3: AOCC OAuth GetUserData -> CusId + /Member/Token -> JWT
+        ud_res = api.get_user_data_by_ticket(ticket=aticket, proxy_url=proxy_url)
+        cusid = extract_cusid_from_login_info(ud_res.get("json") if isinstance(ud_res, dict) else None)
+        tok_res = api.exchange_member_token(ticket=aticket, proxy_url=proxy_url)
+        token = _extract_member_token(tok_res.get("json") if isinstance(tok_res, dict) else None)
+        logger.log(
+            f"[STEP 3] AOCC cusid={cusid or '-'} (http={ud_res.get('http') if isinstance(ud_res, dict) else '-'}) | "
+            f"Member/Token ok={bool(token)} (http={tok_res.get('http') if isinstance(tok_res, dict) else '-'})"
+        )
+        if not token or not cusid:
+            logger.log(f"[ERR] Thieu token hoac CusId. ud={ud_res} tok={tok_res}")
+            return 1
+
+        # Step 4: Direct /Redemption/Event/Redeem (without RegProduct)
+        logger.log(f"[STEP 4] Goi /Redemption/Event/Redeem SN={sn} CN={cn} EventKey={event_key} Account={email_addr} ...")
+        r_res = api.redeem_event(
+            sn=sn,
+            model=model,
+            cn=cn,
+            event_key=event_key,
+            token=token,
+            cusid=cusid,
+            email=email_addr,
+            proxy_url=proxy_url,
+        )
+        r_json = r_res.get("json")
+        link = _find_offer_url(r_json) or _find_offer_url(r_res.get("raw") or "")
+        r_code = r_json.get("Result") if isinstance(r_json, dict) else None
+        redeem_code = str(r_json.get("RedeemCode") or "").strip() if isinstance(r_json, dict) else ""
+        raw_summary = json.dumps(r_json, ensure_ascii=False) if isinstance(r_json, dict) else str(r_res.get("raw") or "")[:300]
+        logger.log(f"[STEP 4] http={r_res.get('http')} link={link or '-'} code={redeem_code or '-'} resp={raw_summary}")
+
+        eff_sub = "pro" if event_key == EVENT_PRO else ("plus" if event_key == EVENT_PLUS else "")
+        events_out = []
+        final_link = link
+        if link:
+            offer_store.append_link(a.output, eff_sub or "plus", link)
+            events_out.append("REDEEMED")
+        elif r_code == 1 and redeem_code:
+            offer_store.append_link(a.output, eff_sub or "plus", redeem_code)
+            final_link = redeem_code
+            events_out.append("REDEEMED")
+        else:
+            low_resp = raw_summary.lower()
+            if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
+                events_out.append("WAIT_24H")
+            elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
+                events_out.append("INVALID_CN")
+            elif r_code in (22, 24):
+                events_out.append("NO_OFFER")
+            else:
+                events_out.append("TRANSIENT_ERR")
+
+        _sync_outcome(
+            eff_sub=eff_sub,
+            events_out=events_out,
+            link_out=final_link,
+            message=raw_summary[:220],
+            account_out=email_addr,
+        )
+        return 0 if final_link else 1
+    finally:
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if redis_coord is not None:
+            redis_coord.close()
+        if proxy_ctrl is not None:
+            proxy_ctrl.stop()
+
+
+if __name__ == "__main__":
+    sys.exit(main() or 0)

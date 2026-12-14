@@ -1088,6 +1088,111 @@ def test_add_products_batch_skips_no_offer_devices_before_claiming():
     assert any("Khong con SN nao chua dang ky" in m for m in logs)
 
 
+def test_api_redeem_reuses_single_account_for_unregistered_devices_without_add_products():
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+
+    logins = []
+    redeems = []
+    links = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {
+                "http": 200,
+                "json": {
+                    "Result": 1,
+                    "Events": [{"EventKey": "Gemini_AI_Pro", "RedeemState": 1}],
+                },
+            }
+
+        def exchange_member_token(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"result": 1, "token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.sig1234567890"}}
+
+        def get_user_data_by_ticket(self, *, ticket, proxy_url=""):
+            return {"http": 200, "json": {"CusId": "11111111-2222-3333-4444-555555555555"}}
+
+        def redeem_event(self, **kw):
+            redeems.append((kw["sn"], kw["email"], kw["cusid"]))
+            return {
+                "http": 200,
+                "json": {
+                    "Result": 1,
+                    "RedeemState": 2,
+                    "RedeemCode": f"https://one.google.com/offer/OFFER_{kw['sn']}",
+                },
+            }
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            logins.append(email_addr)
+            return True, "ok"
+
+        def export_cookies(self):
+            return [{"name": "aticket", "value": "d" * 32, "domain": ".asus.com"}]
+
+        def close(self):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            # Neither SN has ever been registered via --add-products (empty state)
+            self.items = {}
+
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", ""), "account": kw.get("account", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {
+                "pool1@domain.example": {"password": "pw1", "status": "active"},
+                "pool2@domain.example": {"password": "pw2", "status": "active"},
+            },
+            "sync_from_state_items": lambda self, _x: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, _p, sub, lnk: links.append((sub, lnk)) or True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        sleep_fn=lambda _s: None,
+    )
+    devs = [
+        DeviceEntry("SN_UNREG_1", "GA403UI", "1111"),
+        DeviceEntry("SN_UNREG_2", "GA403UV", "2222"),
+    ]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="out.csv",
+        report_path="rep.csv",
+        eligible_subs={"GA403UI": "pro", "GA403UV": "pro"},
+        device_delay=0,
+    )
+    assert rc == 0
+    # Camoufox must login ONLY ONCE and reuse the same cached account for both unregistered SNs
+    assert logins == ["pool1@domain.example"]
+    assert redeems == [
+        ("SN_UNREG_1", "pool1@domain.example", "11111111-2222-3333-4444-555555555555"),
+        ("SN_UNREG_2", "pool1@domain.example", "11111111-2222-3333-4444-555555555555"),
+    ]
+    assert links == [
+        ("pro", "https://one.google.com/offer/OFFER_SN_UNREG_1"),
+        ("pro", "https://one.google.com/offer/OFFER_SN_UNREG_2"),
+    ]
+
+
+
 
 
 
