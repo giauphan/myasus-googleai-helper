@@ -744,11 +744,11 @@ class ApiRedeemBatchService:
                             owner, tok_err, sn))
                         continue
 
-                    # Step 3: Submit Redemption/Event/Redeem (auto-refresh stale cache once on HTTP 401)
+                    # Step 3: Submit Redemption/Event/Redeem (rotate on HTTP 429 up to 3 IPs, auto-refresh once on HTTP 401)
                     eff_sub = "pro" if event_key == EVENT_PRO else "plus"
                     redeem_res = {}
                     refreshed_on_401 = False
-                    for _r_try in range(3):
+                    for _r_try in range(4):
                         redeem_res = self.api.redeem_event(
                             sn=sn,
                             model=dev.model,
@@ -760,8 +760,15 @@ class ApiRedeemBatchService:
                             proxy_url=self._current_proxy_url(),
                         )
                         r_http = int(redeem_res.get("http") or 0)
-                        if r_http == 429:
+                        if r_http == 429 and _r_try < 3:
+                            if self.proxy_controller is not None and self.proxy_controller.active:
+                                try:
+                                    self.proxy_controller.report_result(success=False, status_code=429, rate_limited=True)
+                                except Exception:
+                                    pass
                             self._rotate_proxy(f"rate_limit_429:{sn}")
+                            if self.sleep_fn:
+                                self.sleep_fn(1.5)
                             continue
                         if r_http == 401 and used_cached_token and not refreshed_on_401:
                             refreshed_on_401 = True

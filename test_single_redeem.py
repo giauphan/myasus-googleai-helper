@@ -159,7 +159,19 @@ def main(argv=None) -> int:
             logger.log(f"[PROXY] Pre-flight check FAILED ({p_det}) -> chay direct.")
             proxy_ctrl = None
 
-    proxy_url = proxy_ctrl.local_proxy_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+    def _current_proxy_url() -> str:
+        return proxy_ctrl.local_proxy_url if (proxy_ctrl is not None and proxy_ctrl.active) else ""
+
+    def _rotate_on_429(reason: str) -> bool:
+        if proxy_ctrl is None or not proxy_ctrl.active:
+            return False
+        try:
+            proxy_ctrl.report_result(success=False, status_code=429, rate_limited=True)
+        except Exception:
+            pass
+        return bool(proxy_ctrl.rotate(reason=reason, exclude_current=True))
+
+    proxy_url = _current_proxy_url()
     redis_coord = build_redis_coordinator_from_args(a, otp_cfg.redis, logger=logger)
     if redis_coord is not None:
         redis_coord.connect()
@@ -193,9 +205,17 @@ def main(argv=None) -> int:
             logger.log(f"[REDIS] Da dong bo SN={sn} status={rec_out.get('status') if isinstance(rec_out, dict) else '-'} len Redis.")
 
     try:
-        # Step 1: ActivityList probe
+        # Step 1: ActivityList probe (rotate proxy up to 3x on HTTP 429)
         logger.log(f"[STEP 1] Probe ActivityList SN={sn} MODEL={model} ...")
-        probe_res = api.probe_activity(sn=sn, model=model, proxy_url=proxy_url)
+        probe_res = {}
+        for _p_try in range(3):
+            probe_res = api.probe_activity(sn=sn, model=model, proxy_url=_current_proxy_url())
+            if int(probe_res.get("http") or 0) == 429 and _p_try < 2:
+                logger.log(f"[STEP 1] ActivityList HTTP 429 (lan {_p_try + 1}/3) -> xoay proxy & thu lai...")
+                if _rotate_on_429(f"rate_limit_429:{sn}"):
+                    time.sleep(1.5)
+                    continue
+            break
         probe_json = probe_res.get("json") if isinstance(probe_res.get("json"), dict) else {}
         ev_key, redeem_state, req_time = _pick_google_ai_event_detail(probe_json)
         logger.log(
@@ -347,32 +367,34 @@ def main(argv=None) -> int:
         if not token or not cusid:
             return 1
 
-        # Step 4: Direct /Redemption/Event/Redeem (auto-refresh once on HTTP 401 if token came from cache)
+        # Step 4: Direct /Redemption/Event/Redeem (auto-rotate on HTTP 429 up to 3 IPs, auto-refresh once on HTTP 401)
         logger.log(f"[STEP 4] Goi /Redemption/Event/Redeem SN={sn} CN={cn} EventKey={event_key} Account={email_addr} ...")
-        r_res = api.redeem_event(
-            sn=sn,
-            model=model,
-            cn=cn,
-            event_key=event_key,
-            token=token,
-            cusid=cusid,
-            email=email_addr,
-            proxy_url=proxy_url,
-        )
-        if int(r_res.get("http") or 0) == 401 and used_cache:
-            logger.log(f"[STEP 4] Token cache bi HTTP 401 -> xoa cache & dang nhap lai '{email_addr}'...")
-            token, cusid, _ = _obtain_session(force_refresh=True)
-            if token and cusid:
-                r_res = api.redeem_event(
-                    sn=sn,
-                    model=model,
-                    cn=cn,
-                    event_key=event_key,
-                    token=token,
-                    cusid=cusid,
-                    email=email_addr,
-                    proxy_url=proxy_url,
-                )
+        r_res = {}
+        refreshed_401 = False
+        for _r_try in range(4):
+            r_res = api.redeem_event(
+                sn=sn,
+                model=model,
+                cn=cn,
+                event_key=event_key,
+                token=token,
+                cusid=cusid,
+                email=email_addr,
+                proxy_url=_current_proxy_url(),
+            )
+            r_http = int(r_res.get("http") or 0)
+            if r_http == 429 and _r_try < 3:
+                logger.log(f"[STEP 4] /Redeem bi HTTP 429 (lan {_r_try + 1}/3) -> xoay proxy & thu lai...")
+                if _rotate_on_429(f"rate_limit_429:{sn}"):
+                    time.sleep(1.5)
+                    continue
+            if r_http == 401 and used_cache and not refreshed_401:
+                refreshed_401 = True
+                logger.log(f"[STEP 4] Token cache bi HTTP 401 -> xoa cache & dang nhap lai '{email_addr}'...")
+                token, cusid, _ = _obtain_session(force_refresh=True)
+                if token and cusid:
+                    continue
+            break
 
         if session_cache is not None:
             session_cache.mark_used(email_addr)
