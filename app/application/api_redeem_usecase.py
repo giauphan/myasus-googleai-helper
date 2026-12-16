@@ -233,14 +233,16 @@ class ApiRedeemBatchService:
                 self._rr_pool = list(pool)
                 return pool
 
-        # 2. Active zero-product accounts already warm in RAM
+        # 2. Active accounts already warm in RAM (already verified in this session)
         for em in self._token_cache.keys():
-            _add(em)
+            _add(em, allow_existing_pool=True)
             if len(pool) >= target_n:
                 self._rr_pool = list(pool)
                 return pool
 
-        # 3. Active zero-product accounts with disk cache (ordered by oldest last_used_ts)
+        # 3. Active accounts already verified & cached on disk (ordered by oldest last_used_ts)
+        # Note: Direct API claims record `account` in device_state without calling RegProduct,
+        # so verified accounts in session_cache must NOT be excluded by state_items count.
         if self.session_cache is not None:
             cached_candidates = []
             for em, rec in sorted((self.account_store.accounts or {}).items()):
@@ -249,15 +251,13 @@ class ApiRedeemBatchService:
                     continue
                 if str((rec or {}).get("status") or "active").strip().lower() != "active":
                     continue
-                if not self._is_zero_product_account(norm):
-                    continue
                 srec = self.session_cache.get(norm) or {}
                 if (srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16:
                     last_used = float(srec.get("last_used_ts") or srec.get("updated_ts") or 0.0)
                     cached_candidates.append((last_used, norm))
             cached_candidates.sort(key=lambda x: (x[0], x[1]))
             for _ts, norm in cached_candidates:
-                _add(norm)
+                _add(norm, allow_existing_pool=True)
                 if len(pool) >= target_n:
                     self._rr_pool = list(pool)
                     return pool
@@ -706,42 +706,79 @@ class ApiRedeemBatchService:
                         self.logger.log("[DRY-RUN] Would redeem SN=%s event=%s acc=%s" % (sn, event_key, owner))
                         continue
 
-                    if use_rr_pool:
-                        rr_owner = self._next_round_robin_account(rr_pool_size)
-                        if rr_owner:
-                            owner = rr_owner
-                            self.logger.log(
-                                "[API-REDEEM] Round-robin account -> '%s' (pool=%d) cho SN=%s."
-                                % (owner, rr_pool_size, sn)
+                    # Step 2: Obtain / reuse Member/Token, failing over to another pool account if unverified/login fails
+                    can_failover = (not forced_acc) and (not use_owner_account) and (use_rr_pool or not state_owner)
+                    max_acc_tries = 5 if can_failover else 1
+                    token, cusid, tok_err = "", "", ""
+                    used_cached_token = False
+                    deferred_by_vm_lock = False
+                    tried_owners = set()
+                    for _acc_try in range(max_acc_tries):
+                        if _acc_try == 0:
+                            if use_rr_pool:
+                                rr_owner = self._next_round_robin_account(rr_pool_size)
+                                if rr_owner:
+                                    owner = rr_owner
+                                    self.logger.log(
+                                        "[API-REDEEM] Round-robin account -> '%s' (pool=%d) cho SN=%s."
+                                        % (owner, rr_pool_size, sn)
+                                    )
+                        else:
+                            next_acc = (
+                                self._next_round_robin_account(rr_pool_size)
+                                if use_rr_pool
+                                else self._pick_reusable_account()
                             )
+                            if not next_acc or next_acc in tried_owners:
+                                break
+                            owner = next_acc
+                            self.logger.log(
+                                "[API-REDEEM] Thu doi sang tai khoan khac '%s' cho SN=%s..."
+                                % (owner, sn)
+                            )
+                        tried_owners.add(owner)
 
-                    # Lock owner account across VMs only when Camoufox login / IMAP OTP is needed
-                    used_cached_token = self._has_usable_cached_session(owner)
-                    if self.coordinator is not None and self.coordinator.active and not used_cached_token:
-                        claim_acc_fn = getattr(self.coordinator, "try_claim_account", None)
-                        if callable(claim_acc_fn):
-                            if not claim_acc_fn(owner):
-                                if pass_num == 1:
-                                    self.logger.log(
-                                        "[API-REDEEM] Tai khoan '%s' dang duoc VM khac xu ly -> tam hoan SN=%s sang cuoi luot."
-                                        % (owner, sn)
-                                    )
-                                    deferred_devices.append(dev)
-                                else:
-                                    self.logger.log(
-                                        "[API-REDEEM] Tai khoan '%s' van dang ban o VM khac -> bo qua SN=%s trong phien nay."
-                                        % (owner, sn)
-                                    )
-                                processed -= 1
-                                skip_count += 1
-                                continue
-                            acc_claimed = True
+                        # Lock owner account across VMs only when Camoufox login / IMAP OTP is needed
+                        used_cached_token = self._has_usable_cached_session(owner)
+                        if self.coordinator is not None and self.coordinator.active and not used_cached_token:
+                            claim_acc_fn = getattr(self.coordinator, "try_claim_account", None)
+                            if callable(claim_acc_fn):
+                                if not claim_acc_fn(owner):
+                                    if use_rr_pool and _acc_try + 1 < max_acc_tries:
+                                        pool_now = self._build_account_pool(rr_pool_size)
+                                        if any(acc not in tried_owners for acc in pool_now):
+                                            continue
+                                    if pass_num == 1:
+                                        self.logger.log(
+                                            "[API-REDEEM] Tai khoan '%s' dang duoc VM khac xu ly -> tam hoan SN=%s sang cuoi luot."
+                                            % (owner, sn)
+                                        )
+                                        deferred_devices.append(dev)
+                                    else:
+                                        self.logger.log(
+                                            "[API-REDEEM] Tai khoan '%s' van dang ban o VM khac -> bo qua SN=%s trong phien nay."
+                                            % (owner, sn)
+                                        )
+                                    deferred_by_vm_lock = True
+                                    break
+                                acc_claimed = True
 
-                    # Step 2: Obtain / reuse Member/Token for owner account (RAM -> disk cache -> Camoufox)
-                    token, cusid, tok_err = self._acquire_member_token(owner)
+                        token, cusid, tok_err = self._acquire_member_token(owner)
+                        if token:
+                            break
+                        self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s)." % (owner, tok_err))
+                        if acc_claimed and self.coordinator is not None:
+                            rel_acc_fn = getattr(self.coordinator, "release_account", None)
+                            if callable(rel_acc_fn):
+                                rel_acc_fn(owner)
+                            acc_claimed = False
+
+                    if deferred_by_vm_lock:
+                        processed -= 1
+                        skip_count += 1
+                        continue
                     if not token:
-                        self.logger.log("[API-REDEEM] Khong lay duoc Member/Token cho '%s' (%s) -> bo qua SN=%s." % (
-                            owner, tok_err, sn))
+                        self.logger.log("[API-REDEEM] Het tai khoan kha dung -> bo qua SN=%s." % sn)
                         continue
 
                     # Step 3: Submit Redemption/Event/Redeem (rotate on HTTP 429 up to 3 IPs, auto-refresh once on HTTP 401)

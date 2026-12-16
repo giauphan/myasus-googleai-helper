@@ -1536,6 +1536,97 @@ def test_dashboard_csv_parser_extracts_model_codes_and_skips_missing_cn():
     ]
 
 
+def test_api_redeem_fails_over_on_account_unverified_and_reuses_cached_accounts(tmp_path):
+    import base64
+    import json
+    import time
+    from app.application.api_redeem_usecase import ApiRedeemBatchService
+    from app.domain.models import DeviceEntry
+    from app.infrastructure.storage import JsonSessionCacheStore
+
+    def _make_jwt(sub_val):
+        hdr = base64.urlsafe_b64encode(b'{"alg":"HS256"}').decode().rstrip("=")
+        pay = base64.urlsafe_b64encode(
+            json.dumps({"exp": int(time.time()) + 3600, "sub": sub_val}).encode()
+        ).decode().rstrip("=")
+        return f"{hdr}.{pay}.sig1234567890"
+
+    scache = JsonSessionCacheStore(str(tmp_path / "session_cache.json"))
+    # Simulate an already-verified cached account that was previously recorded in device_state
+    scache.save_session(
+        "verified_cached@domain.example",
+        aticket="a" * 32,
+        token=_make_jwt("verified"),
+        cusid="11111111-2222-3333-4444-555555555555",
+        token_exp=time.time() + 3600,
+    )
+
+    redeemed = []
+
+    class FakeApi:
+        def probe_activity(self, *, sn, model, proxy_url=""):
+            return {"http": 200, "json": {"Result": 1, "Events": [{"EventKey": "Gemini_AI_Pro", "RedeemState": 1}]}}
+
+        def redeem_event(self, **kw):
+            redeemed.append((kw["sn"], kw["email"]))
+            return {"http": 200, "json": {"Result": 1, "RedeemState": 2, "RedeemCode": "https://one.google.com/offer/FAILOVER_OK"}}
+
+    class FakeBrowser:
+        def login_account(self, email_addr, password, **_kw):
+            return False, "ACCOUNT_UNVERIFIED"
+        def export_cookies(self):
+            return []
+        def close(self):
+            pass
+
+    class FakeState:
+        def __init__(self):
+            self.items = {
+                "OLD_API_SN": {"status": "redeemed", "account": "verified_cached@domain.example"},
+            }
+        def get(self, sn):
+            return dict(self.items.get(sn, {}))
+        def record_outcome(self, **kw):
+            rec = {"status": "redeemed", "link": kw.get("link", ""), "account": kw.get("account", "")}
+            self.items[kw["sn"]] = rec
+            return rec
+        def save(self):
+            pass
+
+    svc = ApiRedeemBatchService(
+        api=FakeApi(),
+        products_api=None,
+        state_store=FakeState(),
+        account_store=type("A", (), {
+            "accounts": {
+                "unverified_acc@domain.example": {"password": "pw1", "status": "active", "devices": []},
+                "verified_cached@domain.example": {"password": "pw2", "status": "active", "devices": ["OLD_API_SN"]},
+            },
+            "sync_from_state_items": lambda self, _x: None,
+            "remove": lambda self, _em: None,
+        })(),
+        offer_output=type("O", (), {"append_link": lambda self, *a: True})(),
+        report_output=type("R", (), {"write_report": lambda self, *a, **kw: 0})(),
+        browser_factory=lambda _r, _g: FakeBrowser(),
+        logger=type("L", (), {"log": lambda self, _m: None})(),
+        session_cache=scache,
+        sleep_fn=lambda _s: None,
+    )
+    devs = [DeviceEntry("SN_FAILOVER_1", "G814PM", "Z8BB")]
+    rc = svc.run_batch(
+        devices=devs,
+        all_devices=devs,
+        output_path="o.csv",
+        report_path="r.csv",
+        eligible_subs={"G814PM": "pro"},
+        device_delay=0,
+        account_pool_size=2,
+    )
+    assert rc == 0
+    assert redeemed == [("SN_FAILOVER_1", "verified_cached@domain.example")]
+
+
+
 
 
 def test_other_account_status_removed_unblocked_and_dropped_in_redis_sync():
