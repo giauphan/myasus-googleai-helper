@@ -161,7 +161,10 @@ def seal(secret_b64, rsa_xml, app_name, kv, payload, base=BASES[0], path="", tok
         headers["token"] = token
     proxies = {"http": proxy, "https": proxy} if proxy else None
     url = base.rstrip("/") + path
-    r = requests.post(url, json=body, headers=headers, proxies=proxies, timeout=timeout)
+    try:
+        r = requests.post(url, json=body, headers=headers, proxies=proxies, timeout=timeout)
+    except requests.RequestException as exc:
+        return {"http": 0, "url": url, "raw": repr(exc), "network_error": repr(exc)}
 
     out = {"http": r.status_code, "url": url, "raw": r.text[:800]}
     try:

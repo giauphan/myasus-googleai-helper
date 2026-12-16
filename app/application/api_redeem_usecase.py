@@ -644,13 +644,16 @@ class ApiRedeemBatchService:
                         self.sleep_fn(device_delay)
                     processed += 1
 
-                    # Step 1: ActivityList probe (fast read-only check, retries once on 429 with rotated proxy)
+                    # Step 1: ActivityList probe (fast read-only check, retries on 429 or proxy/network error with rotated proxy)
                     probe_res = {}
-                    for _p_try in range(2):
+                    for _p_try in range(3):
                         probe_res = self.api.probe_activity(sn=sn, model=dev.model, proxy_url=self._current_proxy_url())
-                        if int(probe_res.get("http") or 0) == 429:
-                            self.logger.log("[API-REDEEM] ActivityList HTTP 429 cho SN=%s -> xoay proxy..." % sn)
-                            self._rotate_proxy(f"rate_limit_429:{sn}")
+                        p_http = int(probe_res.get("http") or 0)
+                        if p_http == 429 or (p_http == 0 and probe_res.get("network_error")):
+                            reason = f"rate_limit_429:{sn}" if p_http == 429 else f"proxy_err:{sn}"
+                            self.logger.log("[API-REDEEM] ActivityList loi (%s) cho SN=%s -> xoay proxy..." % (
+                                "HTTP 429" if p_http == 429 else probe_res.get("network_error"), sn))
+                            self._rotate_proxy(reason)
                             continue
                         break
 
@@ -797,13 +800,17 @@ class ApiRedeemBatchService:
                             proxy_url=self._current_proxy_url(),
                         )
                         r_http = int(redeem_res.get("http") or 0)
-                        if r_http == 429 and _r_try < 3:
+                        if (r_http == 429 or (r_http == 0 and redeem_res.get("network_error"))) and _r_try < 3:
                             if self.proxy_controller is not None and self.proxy_controller.active:
                                 try:
-                                    self.proxy_controller.report_result(success=False, status_code=429, rate_limited=True)
+                                    self.proxy_controller.report_result(
+                                        success=False,
+                                        status_code=(429 if r_http == 429 else 502),
+                                        rate_limited=(r_http == 429),
+                                    )
                                 except Exception:
                                     pass
-                            self._rotate_proxy(f"rate_limit_429:{sn}")
+                            self._rotate_proxy(f"rate_limit_429:{sn}" if r_http == 429 else f"proxy_err:{sn}")
                             if self.sleep_fn:
                                 self.sleep_fn(1.5)
                             continue
