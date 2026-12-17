@@ -32,9 +32,12 @@ def add_proxy_cli_arguments(
     """Register shared Proxy Guard & fallback proxy CLI options on an ArgumentParser."""
     ap.add_argument("--proxy-guard", action="store_true", help="Bat proxy qua Toolcase Gateway Proxy Guard (/proxies/next + /proxies/report)")
     ap.add_argument("--proxy-guard-url", default="", help="URL Proxy Guard (mac dinh: %s)" % DEFAULT_PROXY_GUARD_URL)
+    ap.add_argument("--proxy-guard-api-key", default="", help="API Key / Bearer token cho Proxy Guard (hoac dat PROXY_GUARD_API_KEY / proxy.api_key)")
     ap.add_argument("--proxy-country", default="", help="Ma quoc gia ISO 2 ky tu cho Proxy Guard, hoac nhieu ma cach nhau dau phay de round-robin (vd: VN,US,JP,UK)")
-    ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy (mac dinh lay tu accounts_config.json hoac round_robin)")
+    ap.add_argument("--proxy-region", default="", help="Vung Proxy Guard khi khong ep country (vd: NA, EU, APAC)")
+    ap.add_argument("--proxy-strategy", default="", choices=[""] + list(VALID_STRATEGIES), help="Chien luoc xoay proxy (vd: cost_bandit, p2c_peak_ewma, dynamic_clean, clean_strict, round_robin...)")
     ap.add_argument("--proxy-pool", default="", help="Loc pool Proxy Guard (vd: residential, surfshark, static_ip, hoac all de bo loc)")
+    ap.add_argument("--proxy-dynamic-clean", action="store_true", help="Bat Dynamic Clean tiering (uu tien static_ip, het moi tran sang top-5%% residential)")
     ap.add_argument("--proxy-round-robin", action="store_true", help="Xoay vong qua tung proxy trong pool (mac dinh bat theo accounts_config.json)")
     ap.add_argument("--no-proxy-round-robin", action="store_true", help="Tat round-robin, giu 1 proxy cho den khi loi")
     ap.add_argument("--proxy-tag", default="", help="Loc tag Proxy Guard (vd: residential, static_ip, mobile)")
@@ -87,7 +90,9 @@ def build_proxy_controller_from_args(
     if eff_fb_file and not os.path.isabs(eff_fb_file):
         eff_fb_file = os.path.join(base_cfg_dir, eff_fb_file)
     env_pg_url = (os.environ.get("PROXY_GUARD_URL") or "").strip()
+    env_pg_key = (os.environ.get("PROXY_GUARD_API_KEY") or os.environ.get("PROXY_GUARD_TOKEN") or "").strip()
     env_pg_pool = (os.environ.get("PROXY_GUARD_POOL") or "").strip()
+    env_pg_region = (os.environ.get("PROXY_GUARD_REGION") or "").strip().upper()
     eff_pool = normalize_proxy_pool(getattr(args, "proxy_pool", "") or env_pg_pool or (cfg_proxy.pool if cfg_proxy else ""))
     eff_round_robin = (
         False
@@ -112,9 +117,16 @@ def build_proxy_controller_from_args(
             or (cfg_proxy.proxy_guard_url if cfg_proxy else "")
             or DEFAULT_PROXY_GUARD_URL
         ),
+        api_key=(
+            getattr(args, "proxy_guard_api_key", "")
+            or env_pg_key
+            or (cfg_proxy.api_key if cfg_proxy else "")
+        ),
         country=(getattr(args, "proxy_country", "") or (cfg_proxy.country if cfg_proxy else "")),
+        region=(getattr(args, "proxy_region", "") or env_pg_region or (cfg_proxy.region if cfg_proxy else "")),
         strategy=(getattr(args, "proxy_strategy", "") or (cfg_proxy.strategy if cfg_proxy else "") or "round_robin"),
         pool=eff_pool,
+        dynamic_clean=bool(getattr(args, "proxy_dynamic_clean", False) or (cfg_proxy.dynamic_clean if cfg_proxy else False)),
         round_robin=eff_round_robin,
         tag=(getattr(args, "proxy_tag", "") or (cfg_proxy.tag if cfg_proxy else "")),
         session_id=(getattr(args, "proxy_session", "") or (cfg_proxy.session_id if cfg_proxy else "")),

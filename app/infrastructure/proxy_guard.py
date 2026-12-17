@@ -63,6 +63,10 @@ DEFAULT_PROXY_GUARD_URL = sanitize_proxy_guard_url(
 )
 
 VALID_STRATEGIES = (
+    "cost_bandit",
+    "p2c_peak_ewma",
+    "dynamic_clean",
+    "clean_strict",
     "round_robin",
     "sticky_session",
     "lowest_failures",
@@ -258,9 +262,14 @@ def _dial_upstream_http_proxy(lease: ProxyLease, timeout: float = 15.0) -> socke
 class ProxyGuardClient:
     """REST client for Toolcase Gateway Proxy Guard (v1.42.0)."""
 
-    def __init__(self, base_url: str = DEFAULT_PROXY_GUARD_URL, timeout: float = 12.0):
+    def __init__(self, base_url: str = DEFAULT_PROXY_GUARD_URL, timeout: float = 12.0, api_key: str = ""):
         self.base_url = sanitize_proxy_guard_url(base_url or DEFAULT_PROXY_GUARD_URL)
         self.timeout = float(timeout or 12.0)
+        self.api_key = (
+            (api_key or "").strip()
+            or (os.environ.get("PROXY_GUARD_API_KEY") or "").strip()
+            or (os.environ.get("PROXY_GUARD_TOKEN") or "").strip()
+        )
         # Always bypass system proxy when talking to Proxy Guard itself to prevent loops.
         self._opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -327,6 +336,15 @@ class ProxyGuardClient:
             "Accept": "application/json",
             "User-Agent": "myasus-googleai-helper/proxy-guard-client",
         }
+        if self.api_key:
+            if self.api_key.lower().startswith("bearer "):
+                raw_tok = self.api_key[7:].strip()
+                headers["Authorization"] = self.api_key
+                if raw_tok:
+                    headers["X-API-Key"] = raw_tok
+            else:
+                headers["X-API-Key"] = self.api_key
+                headers["Authorization"] = f"Bearer {self.api_key}"
         if payload is not None:
             data_bytes = json.dumps(payload).encode("utf-8")
             headers["Content-Type"] = "application/json"
@@ -368,6 +386,7 @@ class ProxyGuardClient:
         self,
         *,
         country: str = "",
+        region: str = "",
         strategy: str = "",
         session_id: str = "",
         tag: str = "",
@@ -375,6 +394,7 @@ class ProxyGuardClient:
         exclude_ids: Optional[List[str]] = None,
         provider: str = "",
         pool: str = "",
+        dynamic_clean: bool = False,
         mode: str = "upstream",
     ) -> Tuple[Optional[ProxyLease], str]:
         """Call POST /proxies/next and return (ProxyLease | None, detail)."""
@@ -382,6 +402,8 @@ class ProxyGuardClient:
         country_codes = parse_country_list(country)
         if country_codes:
             body["country"] = country_codes[0]
+        elif region and region.strip():
+            body["region"] = region.strip().upper()
         if strategy:
             body["strategy"] = strategy.strip()
         if session_id:
@@ -398,6 +420,8 @@ class ProxyGuardClient:
             body["provider"] = provider.strip()
         if pool:
             body["pool"] = pool.strip()
+        if dynamic_clean:
+            body["dynamic_clean"] = True
 
         status, data = self._request_json("POST", "/proxies/next", payload=body)
         if status != 200 or not isinstance(data, dict):
@@ -1242,13 +1266,16 @@ class ProxySessionController:
         *,
         use_proxy_guard: bool = False,
         proxy_guard_url: str = DEFAULT_PROXY_GUARD_URL,
+        api_key: str = "",
         country: str = "",
+        region: str = "",
         strategy: str = "round_robin",
         tag: str = "",
         session_id: str = "",
         mode: str = "upstream",
         provider: str = "asus",
         pool: str = "",
+        dynamic_clean: bool = False,
         fallback_proxy: str = "",
         fallback_file: str = "",
         apply_system_proxy: bool = True,
@@ -1258,22 +1285,28 @@ class ProxySessionController:
     ):
         self.use_proxy_guard = bool(use_proxy_guard)
         self.proxy_guard_url = sanitize_proxy_guard_url(proxy_guard_url or DEFAULT_PROXY_GUARD_URL)
+        self.api_key = (
+            (api_key or "").strip()
+            or (os.environ.get("PROXY_GUARD_API_KEY") or "").strip()
+            or (os.environ.get("PROXY_GUARD_TOKEN") or "").strip()
+        )
         self.countries: List[str] = parse_country_list(country)
         self.country = ",".join(self.countries)
+        self.region = (region or "").strip().upper()
         self._country_idx = 0
-        self.strategy = (strategy or "").strip()
-        if self.strategy not in VALID_STRATEGIES:
-            self.strategy = "round_robin"
+        raw_strategy = (strategy or "").strip()
+        self.strategy = raw_strategy if raw_strategy in VALID_STRATEGIES else "round_robin"
         self.tag = (tag or "").strip()
         self.session_id = (session_id or "").strip()
         self.mode = (mode or "upstream").strip().lower()
         self.provider = (provider or "asus").strip()
         self.pool = normalize_proxy_pool(pool)
+        self.dynamic_clean = bool(dynamic_clean)
         self.apply_system_proxy = bool(apply_system_proxy)
         self.rotate_per_device = bool(rotate_per_device)
         self.round_robin = bool(round_robin)
         self._rr_used: List[str] = []
-        if self.round_robin:
+        if self.round_robin and not raw_strategy:
             self.strategy = "round_robin"
         if self.strategy == "sticky_session" and not self.session_id:
             self.session_id = f"sess-{secrets.token_hex(6)}"
@@ -1285,7 +1318,7 @@ class ProxySessionController:
         self._seen_countries = set()
         self._disabled_for_session = False
 
-        self._client = ProxyGuardClient(self.proxy_guard_url) if self.use_proxy_guard else None
+        self._client = ProxyGuardClient(self.proxy_guard_url, api_key=self.api_key) if self.use_proxy_guard else None
         self._fallbacks: List[ProxyLease] = []
         if fallback_proxy:
             p = parse_proxy_url(fallback_proxy, source="direct_url")
@@ -1406,12 +1439,14 @@ class ProxySessionController:
                     eff_excl = list(dict.fromkeys(list(self._failed_proxy_ids) + temp_excl))
                     lease, detail = self._client.lease_next(
                         country=target_country,
+                        region=self.region,
                         strategy=self.strategy,
                         session_id=session_override or self.session_id,
                         tag=self.tag,
                         exclude_ids=eff_excl,
                         provider=self.provider,
                         pool=self.pool,
+                        dynamic_clean=self.dynamic_clean,
                         mode=self.mode,
                     )
                     if lease is None:

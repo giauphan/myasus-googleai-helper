@@ -60,9 +60,12 @@ class ProxyConfig:
     enabled: bool = False
     use_proxy_guard: bool = True
     proxy_guard_url: str = "https://domain.example/custom/proxy-guard"
+    api_key: str = ""
     country: str = ""
+    region: str = ""
     strategy: str = "round_robin"
     pool: str = ""
+    dynamic_clean: bool = False
     tag: str = ""
     session_id: str = ""
     mode: str = "upstream"
