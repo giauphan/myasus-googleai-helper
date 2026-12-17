@@ -114,7 +114,9 @@ def main(argv=None) -> int:
     )
     ap.add_argument("--sn", required=True, help="Serial Number can test")
     ap.add_argument("--model", required=True, help="Model may (vd: GA403UI, X1407QA)")
-    ap.add_argument("--cn", required=True, help="Check Number 4 ky tu")
+    ap.add_argument("--cn", default="", help="Check Number 4 ky tu (hoac dung --cn-list)")
+    ap.add_argument("--cn-list", default="", help="Thu lan luot nhieu CN cach nhau dau phay (vd: 4BDK,4B0K,480K); dung ngay khi trung hoac gap 429")
+    ap.add_argument("--cn-delay", type=float, default=3.0, help="Khoang nghi giua cac CN trong --cn-list (mac dinh: 3s)")
     ap.add_argument("--account", default="", help="Email tai khoan ASUS trong accounts.json (bo trong = xoay vong round-robin trong pool)")
     ap.add_argument("--account-pool-size", type=int, default=10, help="So tai khoan cache & xoay vong round-robin (mac dinh: 10)")
     ap.add_argument("--password", default="", help="Mat khau tai khoan ASUS (neu khong co trong accounts.json)")
@@ -138,7 +140,15 @@ def main(argv=None) -> int:
 
     sn = normalize_sn(a.sn)
     model = (a.model or "").strip().upper()
-    cn = (a.cn or "").strip().upper()
+    cn_candidates = []
+    for raw_c in ([a.cn] if a.cn else []) + [x for x in (a.cn_list or "").split(",") if x.strip()]:
+        c_up = raw_c.strip().upper()
+        if c_up and c_up not in cn_candidates:
+            cn_candidates.append(c_up)
+    if not cn_candidates and not a.probe_only:
+        print("[ERR] Can truyen --cn hoac --cn-list.")
+        return 2
+    cn = cn_candidates[0] if cn_candidates else ""
 
     if not os.path.exists(a.kv):
         print(f"[ERR] Thieu {a.kv}. Hay chay `python .\\extract_kv.py` truoc.")
@@ -370,68 +380,89 @@ def main(argv=None) -> int:
             return 1
 
         # Step 4: Direct /Redemption/Event/Redeem (auto-rotate on HTTP 429 up to 3 IPs, auto-refresh once on HTTP 401)
-        logger.log(f"[STEP 4] Goi /Redemption/Event/Redeem SN={sn} CN={cn} EventKey={event_key} Account={email_addr} ...")
-        r_res = {}
-        refreshed_401 = False
-        for _r_try in range(4):
-            r_res = api.redeem_event(
-                sn=sn,
-                model=model,
-                cn=cn,
-                event_key=event_key,
-                token=token,
-                cusid=cusid,
-                email=email_addr,
-                proxy_url=_current_proxy_url(),
-            )
-            r_http = int(r_res.get("http") or 0)
-            if r_http == 429 and _r_try < 3:
-                logger.log(f"[STEP 4] /Redeem bi HTTP 429 (lan {_r_try + 1}/3) -> xoay proxy & thu lai...")
-                if _rotate_on_429(f"rate_limit_429:{sn}"):
-                    time.sleep(1.5)
-                    continue
-            if r_http == 401 and used_cache and not refreshed_401:
-                refreshed_401 = True
-                logger.log(f"[STEP 4] Token cache bi HTTP 401 -> xoa cache & dang nhap lai '{email_addr}'...")
-                token, cusid, _ = _obtain_session(force_refresh=True)
-                if token and cusid:
-                    continue
-            break
-
-        if session_cache is not None:
-            session_cache.mark_used(email_addr)
-        r_json = r_res.get("json")
-        link = _find_offer_url(r_json) or _find_offer_url(r_res.get("raw") or "")
-        r_code = r_json.get("Result") if isinstance(r_json, dict) else None
-        redeem_code = str(r_json.get("RedeemCode") or "").strip() if isinstance(r_json, dict) else ""
-        raw_summary = json.dumps(r_json, ensure_ascii=False) if isinstance(r_json, dict) else str(r_res.get("raw") or "")[:300]
-        logger.log(f"[STEP 4] http={r_res.get('http')} link={link or '-'} code={redeem_code or '-'} resp={raw_summary}")
-
         eff_sub = "pro" if event_key == EVENT_PRO else ("plus" if event_key == EVENT_PLUS else "")
+        final_link = ""
         events_out = []
-        final_link = link
-        if link:
-            offer_store.append_link(a.output, eff_sub or "plus", link)
-            events_out.append("REDEEMED")
-        elif r_code == 1 and redeem_code:
-            offer_store.append_link(a.output, eff_sub or "plus", redeem_code)
-            final_link = redeem_code
-            events_out.append("REDEEMED")
-        else:
+        raw_summary = ""
+        used_cn = cn
+
+        for cn_idx, try_cn in enumerate(cn_candidates):
+            if cn_idx > 0 and float(a.cn_delay or 0) > 0:
+                time.sleep(float(a.cn_delay))
+            used_cn = try_cn
+            cn = try_cn
+            logger.log(f"[STEP 4] Goi /Redemption/Event/Redeem SN={sn} CN={try_cn} ({cn_idx + 1}/{len(cn_candidates)}) EventKey={event_key} Account={email_addr} ...")
+            r_res = {}
+            refreshed_401 = False
+            for _r_try in range(4):
+                r_res = api.redeem_event(
+                    sn=sn,
+                    model=model,
+                    cn=try_cn,
+                    event_key=event_key,
+                    token=token,
+                    cusid=cusid,
+                    email=email_addr,
+                    proxy_url=_current_proxy_url(),
+                )
+                r_http = int(r_res.get("http") or 0)
+                if (r_http == 429 or (r_http == 0 and r_res.get("network_error"))) and _r_try < 3:
+                    logger.log(f"[STEP 4] /Redeem bi {'HTTP 429' if r_http == 429 else 'loi mang'} (lan {_r_try + 1}/3) -> xoay proxy & thu lai...")
+                    if _rotate_on_429(f"rate_limit_429:{sn}"):
+                        time.sleep(1.5)
+                        continue
+                if r_http == 401 and used_cache and not refreshed_401:
+                    refreshed_401 = True
+                    logger.log(f"[STEP 4] Token cache bi HTTP 401 -> xoa cache & dang nhap lai '{email_addr}'...")
+                    token, cusid, _ = _obtain_session(force_refresh=True)
+                    if token and cusid:
+                        continue
+                break
+
+            if session_cache is not None:
+                session_cache.mark_used(email_addr)
+            r_json = r_res.get("json")
+            link = _find_offer_url(r_json) or _find_offer_url(r_res.get("raw") or "")
+            r_code = r_json.get("Result") if isinstance(r_json, dict) else None
+            redeem_code = str(r_json.get("RedeemCode") or "").strip() if isinstance(r_json, dict) else ""
+            raw_summary = json.dumps(r_json, ensure_ascii=False) if isinstance(r_json, dict) else str(r_res.get("raw") or "")[:300]
+            logger.log(f"[STEP 4] CN={try_cn} http={r_res.get('http')} link={link or '-'} code={redeem_code or '-'} resp={raw_summary}")
+
+            events_out = []
+            final_link = link
+            if link:
+                offer_store.append_link(a.output, eff_sub or "plus", link)
+                events_out.append("REDEEMED")
+                break
+            if r_code == 1 and redeem_code:
+                offer_store.append_link(a.output, eff_sub or "plus", redeem_code)
+                final_link = redeem_code
+                events_out.append("REDEEMED")
+                break
+
             low_resp = raw_summary.lower()
             r_state = int(r_json.get("RedeemState") or 0) if isinstance(r_json, dict) else 0
+            if int(r_res.get("http") or 0) == 429:
+                events_out.append("TRANSIENT_ERR")
+                logger.log("[STEP 4] Gap HTTP 429 -> dung thu them CN de tranh bi khoa SN.")
+                break
             if r_code == 2 and r_state in (2, 3, 4):
                 events_out.append("NO_OFFER")
-            elif r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
+                break
+            if r_code == 2 or ("24" in low_resp and ("hour" in low_resp or "小時" in low_resp or "小时" in low_resp)):
                 events_out.append("WAIT_24H")
-            elif r_code == 21:
+                break
+            if r_code == 21:
                 events_out.append("INVALID_SN")
-            elif r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
+                break
+            if r_code == 25 or "check" in low_resp or "invalid" in low_resp or "不正確" in low_resp:
                 events_out.append("INVALID_CN")
-            elif r_code in (22, 24):
+                continue
+            if r_code in (22, 24):
                 events_out.append("NO_OFFER")
-            else:
-                events_out.append("TRANSIENT_ERR")
+                break
+            events_out.append("TRANSIENT_ERR")
+            break
 
         _sync_outcome(
             eff_sub=eff_sub,
