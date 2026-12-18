@@ -102,11 +102,18 @@ def run_api_redeem_cli(base_dir: str, argv=None) -> int:
         otp_cfg.proxy,
         base_cfg_dir=base_dir,
         force_no_system_proxy=True,
+        force_require_proxy=(not getattr(a, "allow_direct", False)),
         logger=logger,
     )
     if proxy_ctrl is not None and not a.dry_run:
         ok_p, p_det = proxy_ctrl.start_and_verify(check_sso=False)
         if not ok_p:
+            if not getattr(a, "allow_direct", False):
+                logger.log(
+                    f"[ERR] Bat buoc dung proxy (static_ip/auto) nhung khong lay duoc proxy ({p_det}). "
+                    "Dung script de tranh chay direct dinh 429 (them --allow-direct neu muon chay direct)."
+                )
+                return 2
             logger.log(f"[PROXY] Pre-flight check FAILED ({p_det}) -> chay direct.")
             proxy_ctrl = None
 

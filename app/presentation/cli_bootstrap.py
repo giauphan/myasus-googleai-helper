@@ -49,6 +49,7 @@ def add_proxy_cli_arguments(
         ap.add_argument("--rotate-proxy-per-device", action="store_true", help="Xoay proxy moi truoc moi thiet bi (mac dinh xoay theo tai khoan)")
     ap.add_argument("--no-system-proxy", action="store_true", help="Khong cai WinINET system proxy (chi chay local relay)")
     ap.add_argument("--no-proxy", action="store_true", help="Tat proxy ngay ca khi proxy.enabled=true trong accounts_config.json")
+    ap.add_argument("--allow-direct", action="store_true", help="Cho phep fallback chay direct neu Proxy Guard/proxy loi (mac dinh bat buoc dung proxy)")
     ap.add_argument("--check-proxy", action="store_true", help="Kiem tra lay proxy & exit IP qua local relay roi thoat")
 
 
@@ -58,6 +59,7 @@ def build_proxy_controller_from_args(
     *,
     base_cfg_dir: str,
     force_no_system_proxy: bool = False,
+    force_require_proxy: bool = False,
     logger=None,
 ) -> Optional[ProxySessionController]:
     """Build a configured ProxySessionController from CLI flags, env vars, and accounts_config.json."""
@@ -65,13 +67,16 @@ def build_proxy_controller_from_args(
         getattr(args, "proxy_guard", False)
         or getattr(args, "proxy_guard_url", "")
         or getattr(args, "proxy_country", "")
+        or getattr(args, "proxy_region", "")
         or getattr(args, "proxy_pool", "")
+        or getattr(args, "proxy_dynamic_clean", False)
         or getattr(args, "proxy_tag", "")
         or getattr(args, "proxy_round_robin", False)
     )
     cfg_enabled = bool(cfg_proxy and cfg_proxy.enabled)
     proxy_enabled = (not getattr(args, "no_proxy", False)) and bool(
-        cli_pg
+        force_require_proxy
+        or cli_pg
         or getattr(args, "proxy", "")
         or getattr(args, "proxy_file", "")
         or getattr(args, "check_proxy", False)
@@ -83,6 +88,7 @@ def build_proxy_controller_from_args(
     eff_use_pg = (
         cli_pg
         or (bool(cfg_proxy.use_proxy_guard) if cfg_proxy else False)
+        or (force_require_proxy and not getattr(args, "proxy", "") and not getattr(args, "proxy_file", ""))
         or (bool(getattr(args, "check_proxy", False)) and not getattr(args, "proxy", "") and not getattr(args, "proxy_file", ""))
     )
     eff_fb_proxy = getattr(args, "proxy", "") or (cfg_proxy.fallback_proxy if cfg_proxy else "")
@@ -93,7 +99,15 @@ def build_proxy_controller_from_args(
     env_pg_key = (os.environ.get("PROXY_GUARD_API_KEY") or os.environ.get("PROXY_GUARD_TOKEN") or "").strip()
     env_pg_pool = (os.environ.get("PROXY_GUARD_POOL") or "").strip()
     env_pg_region = (os.environ.get("PROXY_GUARD_REGION") or "").strip().upper()
-    eff_pool = normalize_proxy_pool(getattr(args, "proxy_pool", "") or env_pg_pool or (cfg_proxy.pool if cfg_proxy else ""))
+    raw_pool = (getattr(args, "proxy_pool", "") or env_pg_pool or (cfg_proxy.pool if cfg_proxy else "")).strip()
+    eff_dynamic_clean = bool(getattr(args, "proxy_dynamic_clean", False) or (cfg_proxy.dynamic_clean if cfg_proxy else False))
+    if raw_pool.lower() == "auto":
+        eff_pool = ""
+        eff_dynamic_clean = True
+    else:
+        eff_pool = normalize_proxy_pool(raw_pool)
+        if not eff_pool and not eff_dynamic_clean and eff_use_pg:
+            eff_dynamic_clean = True
     eff_round_robin = (
         False
         if getattr(args, "no_proxy_round_robin", False)
@@ -126,7 +140,7 @@ def build_proxy_controller_from_args(
         region=(getattr(args, "proxy_region", "") or env_pg_region or (cfg_proxy.region if cfg_proxy else "")),
         strategy=(getattr(args, "proxy_strategy", "") or (cfg_proxy.strategy if cfg_proxy else "") or "round_robin"),
         pool=eff_pool,
-        dynamic_clean=bool(getattr(args, "proxy_dynamic_clean", False) or (cfg_proxy.dynamic_clean if cfg_proxy else False)),
+        dynamic_clean=eff_dynamic_clean,
         round_robin=eff_round_robin,
         tag=(getattr(args, "proxy_tag", "") or (cfg_proxy.tag if cfg_proxy else "")),
         session_id=(getattr(args, "proxy_session", "") or (cfg_proxy.session_id if cfg_proxy else "")),
