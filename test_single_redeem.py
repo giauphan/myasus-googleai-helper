@@ -58,6 +58,55 @@ def _extract_aticket(cookies) -> str:
     return ""
 
 
+def _build_account_candidates(
+    acc_store: JsonAccountStore,
+    email_arg: str,
+    pw_arg: str,
+    default_pw: str,
+    session_cache=None,
+    pool_size: int = 10,
+    state_items=None,
+):
+    """Build ordered (email, password) candidates: cached verified accounts first (LRU), then zero-device accounts."""
+    target = normalize_email(email_arg)
+    if target:
+        rec = acc_store.accounts.get(target) or {}
+        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
+        return [(target, pw)] if pw else []
+
+    target_n = max(1, int(pool_size or 1))
+    cached_ranked = []
+    uncached_zero = []
+    seen = set()
+
+    for em, rec in sorted(acc_store.accounts.items()):
+        norm = normalize_email(em)
+        if not norm or norm in seen:
+            continue
+        if (rec.get("status") or "active").lower() != "active":
+            continue
+        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
+        if not pw:
+            continue
+        seen.add(norm)
+        srec = session_cache.get(norm) if session_cache is not None else None
+        srec = srec or {}
+        has_cache = bool((srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16)
+        if has_cache:
+            last_used = float(srec.get("last_used_ts") or srec.get("updated_ts") or 0.0)
+            cached_ranked.append((last_used, norm, pw))
+        elif count_account_devices(acc_store.accounts, norm, state_items=state_items) == 0:
+            uncached_zero.append((norm, pw))
+
+    cached_ranked.sort(key=lambda x: (x[0], x[1]))
+    candidates = [(em, pw) for _ts, em, pw in cached_ranked[:target_n]]
+    if len(candidates) < target_n:
+        candidates.extend(uncached_zero[: target_n - len(candidates)])
+    # Keep remaining cached/uncached accounts as failover tail if top pool fails
+    tail = [(em, pw) for _ts, em, pw in cached_ranked[target_n:]] + uncached_zero[max(0, target_n - len(cached_ranked[:target_n])):]
+    return candidates + tail
+
+
 def _pick_account(
     acc_store: JsonAccountStore,
     email_arg: str,
@@ -67,38 +116,16 @@ def _pick_account(
     pool_size: int = 10,
     state_items=None,
 ) -> Tuple[str, str]:
-    target = normalize_email(email_arg)
-    if target:
-        rec = acc_store.accounts.get(target) or {}
-        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
-        return target, pw
-
-    target_n = max(1, int(pool_size or 1))
-    active_list = []
-    for em, rec in sorted(acc_store.accounts.items()):
-        if (rec.get("status") or "active").lower() != "active":
-            continue
-        if count_account_devices(acc_store.accounts, em, state_items=state_items) != 0:
-            continue
-        pw = (pw_arg or rec.get("password") or default_pw or "").strip()
-        if em and pw:
-            active_list.append((normalize_email(em), pw))
-    if not active_list:
-        return "", ""
-
-    pool = active_list[:target_n]
-    if session_cache is not None:
-        # Round-robin across the zero-product pool: pick an uncached slot first to warm up the pool,
-        # otherwise pick the account with the oldest last_used_ts.
-        ranked = []
-        for em, pw in pool:
-            srec = session_cache.get(em) or {}
-            has_cache = bool((srec.get("token") and srec.get("cusid")) or len(str(srec.get("aticket") or "")) >= 16)
-            last_used = float(srec.get("last_used_ts") or srec.get("updated_ts") or 0.0) if has_cache else -1.0
-            ranked.append((last_used, em, pw))
-        ranked.sort(key=lambda x: (x[0], x[1]))
-        return ranked[0][1], ranked[0][2]
-    return pool[0][0], pool[0][1]
+    cands = _build_account_candidates(
+        acc_store,
+        email_arg,
+        pw_arg,
+        default_pw,
+        session_cache=session_cache,
+        pool_size=pool_size,
+        state_items=state_items,
+    )
+    return cands[0] if cands else ("", "")
 
 
 def main(argv=None) -> int:
@@ -262,11 +289,11 @@ def main(argv=None) -> int:
             logger.log("[ERR] Khong tim thay EventKey Google AI trong ActivityList (co the dung --event-key de ep).")
             return 1
 
-        # Step 2 & 3: 3-tier session cache (JWT -> aticket refresh -> Camoufox login)
+        # Step 2 & 3: 3-tier session cache (JWT -> aticket refresh -> Camoufox login) with account failover
         session_cache = None if a.no_session_cache else JsonSessionCacheStore(a.session_cache)
         acc_store = JsonAccountStore(a.accounts_file)
         acc_store.sync_from_state_items(state_store.items)
-        email_addr, password = _pick_account(
+        account_candidates = _build_account_candidates(
             acc_store,
             a.account,
             a.password,
@@ -275,7 +302,7 @@ def main(argv=None) -> int:
             pool_size=a.account_pool_size,
             state_items=state_store.items,
         )
-        if not email_addr:
+        if not account_candidates:
             logger.log("[ERR] Khong tim thay tai khoan hop le trong accounts.json (hay truyen --account va --password).")
             return 2
 
@@ -287,35 +314,36 @@ def main(argv=None) -> int:
                 otp_client = None
         login_url = TW_ASUS_PRODUCT_REG_URL if a.tw else DEFAULT_ASUS_PRODUCT_REG_URL
 
-        def _obtain_session(*, force_refresh: bool = False) -> Tuple[str, str, bool]:
+        def _obtain_session_for(acc_email: str, acc_pw: str, *, force_refresh: bool = False) -> Tuple[str, str, bool]:
             nonlocal browser
             if force_refresh and session_cache is not None:
-                session_cache.invalidate(email_addr)
+                session_cache.invalidate(acc_email)
 
+            cur_px = _current_proxy_url()
             if session_cache is not None and not force_refresh:
-                srec = session_cache.get(email_addr) or {}
+                srec = session_cache.get(acc_email) or {}
                 c_tok = str(srec.get("token") or "").strip()
                 c_cid = str(srec.get("cusid") or "").strip()
                 c_exp = float(srec.get("token_exp") or _extract_jwt_exp(c_tok) or 0.0)
                 if c_tok and c_cid and c_exp > (time.time() + 60.0):
                     rem_min = max(0, int((c_exp - time.time()) / 60.0))
                     logger.log(
-                        f"[STEP 2-3] Dung lai JWT cache cho '{email_addr}' (cusid={c_cid}, con ~{rem_min} phut, 0 browser)."
+                        f"[STEP 2-3] Dung lai JWT cache cho '{acc_email}' (cusid={c_cid}, con ~{rem_min} phut, 0 browser)."
                     )
                     return c_tok, c_cid, True
 
                 c_ticket = str(srec.get("aticket") or "").strip()
                 if len(c_ticket) >= 16:
-                    logger.log(f"[STEP 2-3] JWT het han -> thu refresh bang aticket cache cho '{email_addr}' (0 browser)...")
+                    logger.log(f"[STEP 2-3] JWT het han -> thu refresh bang aticket cache cho '{acc_email}' (0 browser)...")
                     cid_r = c_cid
                     if not cid_r:
-                        ud_r = api.get_user_data_by_ticket(ticket=c_ticket, proxy_url=proxy_url)
+                        ud_r = api.get_user_data_by_ticket(ticket=c_ticket, proxy_url=cur_px)
                         cid_r = extract_cusid_from_login_info(ud_r.get("json") if isinstance(ud_r, dict) else None)
-                    tok_r = api.exchange_member_token(ticket=c_ticket, proxy_url=proxy_url)
+                    tok_r = api.exchange_member_token(ticket=c_ticket, proxy_url=cur_px)
                     tok_val = _extract_member_token(tok_r.get("json") if isinstance(tok_r, dict) else None)
                     if tok_val and cid_r:
                         session_cache.save_session(
-                            email_addr,
+                            acc_email,
                             aticket=c_ticket,
                             token=tok_val,
                             cusid=cid_r,
@@ -324,13 +352,13 @@ def main(argv=None) -> int:
                         logger.log(f"[STEP 2-3] Refresh /Member/Token bang aticket cache OK (cusid={cid_r}).")
                         return tok_val, cid_r, True
                     logger.log(f"[STEP 2-3] aticket cache het han -> dang nhap lai bang Camoufox.")
-                    session_cache.invalidate(email_addr)
+                    session_cache.invalidate(acc_email)
 
-            if not password:
-                logger.log(f"[ERR] Thieu mat khau cho '{email_addr}'.")
+            if not acc_pw:
+                logger.log(f"[ERR] Thieu mat khau cho '{acc_email}'.")
                 return "", "", False
 
-            logger.log(f"[STEP 2] Camoufox login '{email_addr}' (khong goi RegProduct) ...")
+            logger.log(f"[STEP 2] Camoufox login '{acc_email}' (khong goi RegProduct) ...")
             browser = build_camoufox_driver(
                 headless=bool(a.headless),
                 proxy_controller=proxy_ctrl,
@@ -338,15 +366,17 @@ def main(argv=None) -> int:
             )
             try:
                 ok_b, det_b = browser.login_account(
-                    email_addr,
-                    password,
+                    acc_email,
+                    acc_pw,
                     login_url=login_url,
                     otp_client=otp_client,
                     otp_timeout_sec=120.0,
                     otp_poll_interval=3.0,
                 )
                 if not ok_b:
-                    logger.log(f"[ERR] Camoufox login that bai: {det_b}")
+                    logger.log(f"[ERR] Camoufox login that bai cho '{acc_email}': {det_b}")
+                    if "ACCOUNT_UNVERIFIED" in str(det_b or ""):
+                        acc_store.remove(acc_email)
                     return "", "", False
                 cookies = browser.export_cookies()
                 aticket = _extract_aticket(cookies)
@@ -361,9 +391,10 @@ def main(argv=None) -> int:
                 logger.log("[ERR] Dang nhap OK nhung khong lay duoc cookie aticket.")
                 return "", "", False
 
-            ud_res = api.get_user_data_by_ticket(ticket=aticket, proxy_url=proxy_url)
+            cur_px = _current_proxy_url()
+            ud_res = api.get_user_data_by_ticket(ticket=aticket, proxy_url=cur_px)
             cid_new = extract_cusid_from_login_info(ud_res.get("json") if isinstance(ud_res, dict) else None)
-            tok_res = api.exchange_member_token(ticket=aticket, proxy_url=proxy_url)
+            tok_res = api.exchange_member_token(ticket=aticket, proxy_url=cur_px)
             tok_new = _extract_member_token(tok_res.get("json") if isinstance(tok_res, dict) else None)
             logger.log(
                 f"[STEP 3] AOCC cusid={cid_new or '-'} (http={ud_res.get('http') if isinstance(ud_res, dict) else '-'}) | "
@@ -374,7 +405,7 @@ def main(argv=None) -> int:
                 return "", "", False
             if session_cache is not None:
                 session_cache.save_session(
-                    email_addr,
+                    acc_email,
                     aticket=aticket,
                     token=tok_new,
                     cusid=cid_new,
@@ -382,9 +413,19 @@ def main(argv=None) -> int:
                 )
             return tok_new, cid_new, False
 
-        token, cusid, used_cache = _obtain_session(force_refresh=False)
+        max_acc_tries = 1 if normalize_email(a.account) else min(5, len(account_candidates))
+        email_addr, password = "", ""
+        token, cusid, used_cache = "", "", False
+        for cand_email, cand_pw in account_candidates[:max_acc_tries]:
+            token, cusid, used_cache = _obtain_session_for(cand_email, cand_pw, force_refresh=False)
+            if token and cusid:
+                email_addr, password = cand_email, cand_pw
+                break
         if not token or not cusid:
             return 1
+
+        def _obtain_session(*, force_refresh: bool = False) -> Tuple[str, str, bool]:
+            return _obtain_session_for(email_addr, password, force_refresh=force_refresh)
 
         # Step 4: Direct /Redemption/Event/Redeem (auto-rotate on HTTP 429 up to 3 IPs, auto-refresh once on HTTP 401)
         eff_sub = "pro" if event_key == EVENT_PRO else ("plus" if event_key == EVENT_PLUS else "")
